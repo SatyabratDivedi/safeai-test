@@ -1,15 +1,13 @@
-import {
-  Activity,
-  CalendarDays,
-  ChevronDown,
-  Code2,
-  DollarSign,
-  Layers3,
-  Search,
-  ShieldAlert,
-} from "lucide-react";
-import Form from "next/form";
-import Link from "next/link";
+import { AppShell } from "@astryxdesign/core/AppShell";
+import { Button } from "@astryxdesign/core/Button";
+import { Card } from "@astryxdesign/core/Card";
+import { Heading } from "@astryxdesign/core/Heading";
+import { HStack } from "@astryxdesign/core/HStack";
+import { Text } from "@astryxdesign/core/Text";
+import { TopNav, TopNavHeading, TopNavItem } from "@astryxdesign/core/TopNav";
+import { VStack } from "@astryxdesign/core/VStack";
+import { DashboardIcon } from "../components/dashboard-icon";
+import { DashboardFilters } from "../components/dashboard-filters";
 import { TrafficChart } from "../components/traffic-chart";
 import { UsageInsight } from "../components/usage-insight";
 import { UsageTable } from "../components/usage-table";
@@ -56,119 +54,105 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   const summary = summarizeUsage(rows);
   const query = filterParams(filters).toString();
   const { from, to } = usage.dateRange;
-  const selectedUnknownService = filters.service && !usage.services.includes(filters.service);
+  const serviceCount = new Set(rows.map(({ service }) => service)).size;
   const metrics = [
     {
       label: "Total requests",
       value: numberFormat.format(summary.requests),
-      detail: "Across the selected records",
-      icon: Layers3,
-      tone: "mint",
+      detail: `Across ${numberFormat.format(serviceCount)} ${serviceCount === 1 ? "service" : "services"}`,
+      icon: "Layers3" as const,
+      tone: "traffic-tone",
     },
     {
       label: "Error rate",
       value: summary.errorRate === null ? "—" : percent(summary.errorRate),
       detail: `${numberFormat.format(summary.errors)} errors recorded`,
-      icon: ShieldAlert,
-      tone: "amber",
+      icon: "ShieldAlert" as const,
+      tone: "warning-tone",
     },
     {
       label: "Net cost",
       value: usdFormat.format(summary.costUsd),
-      detail: "Total spend in USD",
-      icon: DollarSign,
-      tone: "violet",
+      detail: "Net spend in USD",
+      icon: "Wallet" as const,
+      tone: "cost-tone",
     },
   ];
 
   return (
-    <>
-      <a href="#main" className="skip-link">Skip to dashboard</a>
-      <header className="site-header">
-        <div className="container topbar">
-          <Link className="brand" href="/">
-            <span className="brand-icon"><Activity size={21} strokeWidth={2.4} aria-hidden="true" /></span>
-            <span>Service<span className="brand-accent">Lens</span></span>
-          </Link>
-          <a className="api-link" href={`/api/usage${query && !filterError ? `?${query}` : ""}`} target="_blank" rel="noreferrer">
-            <Code2 size={17} aria-hidden="true" /> View API
-            <span className="sr-only"> (opens in a new tab)</span>
-          </a>
-        </div>
-      </header>
-
-      <main id="main" className="container dashboard">
-        <div className="page-heading">
-          <div>
-            <h1>Service usage</h1>
-            <p>Monitor traffic, reliability, and spend across your services.</p>
-          </div>
+    <AppShell
+      height="auto"
+      variant="wash"
+      topNav={
+        <TopNav
+          label="ServiceLens navigation"
+          heading={
+            <TopNavHeading
+              heading="ServiceLens"
+              headingHref="/"
+              logo={<HStack className="brand-mark" align="center" justify="center"><DashboardIcon name="Activity" size="md" /></HStack>}
+            />
+          }
+          centerContent={
+            <HStack className="section-nav" gap={2}>
+              <TopNavItem label="Overview" href="#overview" />
+              <TopNavItem label="Usage records" href="#records" />
+            </HStack>
+          }
+          endContent={
+            <Button
+              label="View API"
+              href={`/api/usage${query && !filterError ? `?${query}` : ""}`}
+              variant="secondary"
+              target="_blank"
+              rel="noreferrer"
+              icon={<DashboardIcon name="Code2" />}
+            />
+          }
+        />
+      }
+    >
+      <VStack className="dashboard" gap={5}>
+        <header id="overview" className="page-heading">
+          <VStack gap={1}>
+            <Heading level={1} className="page-title">Service usage</Heading>
+            <Text as="p" color="secondary">Monitor traffic, reliability, and spend across your services.</Text>
+          </VStack>
           {from && to && (
-            <div className="dataset-period">
-              <CalendarDays size={17} aria-hidden="true" />
-              <span><small>Dataset period</small><strong>{formatRange(from, to)}</strong></span>
-            </div>
+            <HStack className="dataset-period" gap={3} align="center">
+              <HStack className="icon-tile traffic-tone" align="center" justify="center"><DashboardIcon name="CalendarDays" /></HStack>
+              <VStack gap={0.5}>
+                <Text type="supporting" color="secondary">Dataset period</Text>
+                <Text type="label" weight="semibold">{formatRange(from, to)}</Text>
+              </VStack>
+            </HStack>
           )}
-        </div>
+        </header>
 
-        <section className="filters" aria-label="Dashboard filters">
-          <Form action="/" className="filter-form" key={query} scroll={false}>
-            <label className="filter-field">
-              <span>Service</span>
-              <span className="select-wrap">
-                <select name="service" defaultValue={filters.service}>
-                  <option value="">All services</option>
-                  {selectedUnknownService && <option value={filters.service}>{filters.service}</option>}
-                  {usage.services.map((service) => <option key={service}>{service}</option>)}
-                </select>
-                <ChevronDown size={15} aria-hidden="true" />
-              </span>
-            </label>
-            <label className="filter-field">
-              <span>From</span>
-              <input type="date" name="from" defaultValue={filters.from} />
-            </label>
-            <label className="filter-field">
-              <span>To</span>
-              <input type="date" name="to" defaultValue={filters.to} />
-            </label>
-            <label className="filter-field search-field">
-              <span>Search</span>
-              <span className="search-wrap">
-                <Search size={16} aria-hidden="true" />
-                <input type="search" name="q" placeholder="Service, region, or date" defaultValue={filters.q} />
-              </span>
-            </label>
-            <div className="filter-actions">
-              <button className="apply-button" type="submit">Apply filters</button>
-              {query || filterError
-                ? <Link className="reset-button" href="/" scroll={false}>Reset</Link>
-                : <button className="reset-button" type="reset">Reset</button>}
-            </div>
-          </Form>
-          {filterError && <p className="filter-error" role="alert">{filterError}</p>}
-        </section>
+        <DashboardFilters filters={filters} services={usage.services} query={query} error={filterError} />
 
         <section className="metrics" aria-label="Key metrics">
-          {metrics.map(({ label, value, detail, icon: Icon, tone }) => (
-            <div className="panel metric" key={label}>
-              <div className="metric-heading">
-                <h2>{label}</h2>
-                <span className={`icon-tile ${tone}`}><Icon size={17} aria-hidden="true" /></span>
-              </div>
-              <p className="metric-value">{value}</p>
-              <p className="metric-detail">{detail}</p>
-            </div>
+          {metrics.map(({ label, value, detail, icon, tone }) => (
+            <Card key={label} padding={5} height="100%">
+              <VStack className="metric" gap={1.5}>
+                <HStack align="center" gap={2}>
+                  <HStack className={`icon-tile ${tone}`} align="center" justify="center"><DashboardIcon name={icon} /></HStack>
+                  <Heading level={2} className="metric-label">{label}</Heading>
+                </HStack>
+                <p className="metric-value">{value}</p>
+                <Text as="p" type="supporting" color="secondary">{detail}</Text>
+              </VStack>
+            </Card>
           ))}
         </section>
 
-        <div className="overview">
-          <TrafficChart daily={dailyRequests(rows)} />
+        <HStack className="overview" gap={4} align="stretch">
+          <TrafficChart key={query} daily={dailyRequests(rows)} />
           <UsageInsight insight={usageInsight(rows)} filters={filters} />
-        </div>
+        </HStack>
 
         <UsageTable {...paginateUsage(rows, page, 10)} filters={filters} quality={usage.quality} />
-      </main>
-    </>
+      </VStack>
+    </AppShell>
   );
 }
