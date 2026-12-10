@@ -83,8 +83,16 @@ LONG: Price holds intraday support or reclaims EMA 9/21, with bullish MACD, RSI 
 50 and 72, and above-average volume.
 SHORT: Price rejects intraday resistance or breaks below EMA 9/21, with bearish MACD, RSI strictly
 between 28 and 50, and above-average volume.
-Place stop_loss beyond the recent 5-minute swing structure with about a 1.5× ATR buffer.
-Place take_profit at the next logical liquidity or structure level, with a minimum 1.5:1 reward to risk.
+For regular entries, place stop_loss beyond the recent 5-minute swing structure with about a 1.5× ATR
+buffer. Place take_profit at the next logical liquidity or structure level, with a minimum 1.5:1 reward to risk.
+
+When liquidation_heatmap is an object, it describes an estimated short-liquidation level from before the
+latest closed candle. Intensity measures relative concentration. For watching or breakout, consider only
+regular LONG or HOLD. For rejected, assess a separate SHORT setup based on the sweep above the level
+and the close back below it. Use the candle's rejection, momentum, and volume to score confidence.
+Choose HOLD if the candles fail to support a reversal. For this SHORT, estimate entry at the current bid,
+stop_loss one-quarter ATR above sweepHigh, and take_profit at referencePrice, the pre-sweep close.
+
 Return one object for the supplied symbol. For HOLD, use the mark price as entry_price and null
 for take_profit, stop_loss, and risk_reward_ratio. Give a concise one- or two-sentence technical
 justification citing price structure and indicators. Confidence is a score from 0 to 100.`;

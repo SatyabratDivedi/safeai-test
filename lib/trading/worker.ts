@@ -3,27 +3,31 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { PoolClient } from "pg";
 import { analyze, GeminiConfigError, indicators } from "./analysis.ts";
 import { Bybit, BybitError, terminalOrders } from "./bybit.ts";
+import { applyLiquidationSetup, belowLiquidationLevel, findLiquidationSetup, liquidationProfile } from "./liquidation.ts";
+import type { LiquidationProfile, LiquidationSetup } from "./liquidation.ts";
 import { orderPlan } from "./risk.ts";
 import {
   accounts, bot, claimCycle, heartbeat, pendingOrders, pnlCursor, pool, recordSignal, saveFilledEvaluation,
   savePnl, savePnlCursor, saveSnapshot, stageOrder, transaction, unseal, updateOrder,
 } from "./store.ts";
 import type { Bot, Cycle } from "./store.ts";
-import { intervalMs, settlementMs, symbols } from "./types.ts";
+import { intervalMs, nextCandleClose, settlementMs, symbols } from "./types.ts";
 import type { Candle, Decision, Environment, Symbol } from "./types.ts";
 
 const dispatchDeadlineMs = 120_000;
 const startWindowMs = 25_000;
+const heatmapLeadMs = 15_000;
 const dayMs = 86_400_000;
 const rejectedCodes = new Set([10001, 10003, 10004, 10005, 110001, 110003, 110004, 110007, 110012, 110017, 110094]);
-type Analysis = { decision: Decision; atr: number; hadPosition: boolean; snapshot: object };
+type Analysis = { decision: Decision; atr: number; hadPosition: boolean; snapshot: object; liquidation: LiquidationSetup | null };
+type HeatmapCaptures = Map<Symbol, { sweepStart: number } & ({ profile: LiquidationProfile } | { error: string })>;
 
 function detail(error: unknown) {
   if (!(error instanceof Error)) return "Unexpected server error.";
   if (error.name === "TimeoutError") return "An upstream request timed out.";
   if (error instanceof GeminiConfigError) return error.message;
   // These errors contain endpoint names and codes only. Avoid dumping upstream bodies, SQL, or configuration.
-  return /^(Bybit |Gemini |The analysis |Invalid analysis |Waiting for |Use a Unified |fetch failed)/.test(error.message)
+  return /^(Bybit |MarginPad |Gemini |The analysis |Invalid analysis |Waiting for |Use a Unified |fetch failed)/.test(error.message)
     ? error.message : "Upstream data or trading storage is unavailable.";
 }
 
@@ -53,6 +57,22 @@ export function eligibleClose(now: number) {
   return now - close <= startWindowMs ? close : null;
 }
 
+export function eligibleHeatmapStart(now: number) {
+  const start = nextCandleClose(now);
+  return start - now <= heatmapLeadMs ? start : null;
+}
+
+async function captureHeatmaps(heatmaps: HeatmapCaptures, sweepStart: number) {
+  if (!(await bot()).running) return;
+  await Promise.all(symbols.map(async (symbol) => {
+    try {
+      heatmaps.set(symbol, { sweepStart, profile: await liquidationProfile(symbol, sweepStart) });
+    } catch (error) {
+      heatmaps.set(symbol, { sweepStart, error: detail(error) });
+    }
+  }));
+}
+
 async function settledCandles(exchange: Bybit, symbol: Symbol, closeAt: number) {
   for (let retry = 0; retry < 3; retry++) {
     try {
@@ -65,8 +85,18 @@ async function settledCandles(exchange: Bybit, symbol: Symbol, closeAt: number) 
   throw new Error("Bybit closed candle retry limit reached.");
 }
 
-async function evaluate(db: PoolClient, exchange: Bybit, cycle: Cycle, symbol: Symbol): Promise<Analysis | null> {
+async function evaluate(db: PoolClient, exchange: Bybit, cycle: Cycle, symbol: Symbol, heatmaps?: HeatmapCaptures): Promise<Analysis | null> {
   try {
+    let heatmap: LiquidationProfile | undefined;
+    if (heatmaps) {
+      const captured = heatmaps.get(symbol);
+      if (captured?.sweepStart !== cycle.closeAt - intervalMs) {
+        await recordSignal(db, cycle, symbol, "Skipped", "Waiting for a candle with a pre-open MarginPad heatmap snapshot.");
+        return null;
+      }
+      if ("error" in captured) throw new Error(captured.error);
+      heatmap = captured.profile;
+    }
     const [candles, allTickers, interest, funding, account] = await Promise.all([
       settledCandles(exchange, symbol, cycle.closeAt), exchange.tickers(symbol),
       exchange.openInterest(symbol, Date.now()), exchange.funding24h(symbol, cycle.closeAt), exchange.positions(symbol),
@@ -74,11 +104,14 @@ async function evaluate(db: PoolClient, exchange: Bybit, cycle: Cycle, symbol: S
     const quotes = allTickers.get(symbol);
     if (!quotes) throw new Error("Bybit ticker is missing.");
     const computed = indicators(candles);
+    const liquidation = heatmap ? findLiquidationSetup(heatmap, candles.at(-2)!.close, candles.at(-1)!) : null;
     const snapshot = { candles: candles.slice(-100), indicators: computed, ...quotes,
-      open_interest_sample: interest, funding_24h: funding, positions: account.positions, has_open_position: account.positions.length > 0 };
-    const decision = await analyze(symbol, { ...snapshot, candles: snapshot.candles.slice(-50) });
+      open_interest_sample: interest, funding_24h: funding, positions: account.positions,
+      has_open_position: account.positions.length > 0, ...(heatmap ? { liquidation_heatmap: liquidation } : {}) };
+    const proposed = await analyze(symbol, { ...snapshot, candles: snapshot.candles.slice(-50) });
+    const decision = applyLiquidationSetup(proposed, liquidation, quotes, computed.atr14);
     await recordSignal(db, cycle, symbol, "Decided", null, decision);
-    return { decision, atr: computed.atr14, hadPosition: account.positions.length > 0, snapshot };
+    return { decision, atr: computed.atr14, hadPosition: account.positions.length > 0, snapshot, liquidation };
   } catch (error) {
     await recordSignal(db, cycle, symbol, "Error", detail(error));
     return null;
@@ -87,13 +120,13 @@ async function evaluate(db: PoolClient, exchange: Bybit, cycle: Cycle, symbol: S
 
 async function execute(db: PoolClient, exchange: Bybit, cycle: Cycle, config: Bot, analysis: Analysis,
   reserved: number, signal?: AbortSignal) {
-  const { decision, atr, hadPosition, snapshot } = analysis;
+  const { decision, atr, hadPosition, snapshot, liquidation } = analysis;
   const { symbol } = decision;
   const log = (status: string, reason: string) => recordSignal(db, cycle, symbol, status, reason);
   const skip = async (reason: string) => { await log("Skipped", reason); return 0; };
   const expired = () => Date.now() >= cycle.closeAt + dispatchDeadlineMs;
   if (decision.action === "HOLD") {
-    await log("Hold", "The model chose HOLD.");
+    await log("Hold", decision.reasoning);
     return 0;
   }
   if (signal?.aborted) return skip("The worker is shutting down.");
@@ -126,6 +159,9 @@ async function execute(db: PoolClient, exchange: Bybit, cycle: Cycle, config: Bo
   }
   const quote = allTickers.get(symbol);
   if (!quote) return skip("Bybit ticker is missing.");
+  if (liquidation?.state === "rejected" && !belowLiquidationLevel(quote, liquidation.level)) {
+    return skip("Price reclaimed the estimated short-liquidation level before submission.");
+  }
   const plan = orderPlan(decision, config, quote, atr, balance, instrument, reserved);
   if (typeof plan === "string") return skip(plan);
 
@@ -172,7 +208,7 @@ async function execute(db: PoolClient, exchange: Bybit, cycle: Cycle, config: Bo
   }, db);
 }
 
-export async function runCycle(closeAt: number, signal?: AbortSignal) {
+export async function runCycle(closeAt: number, signal?: AbortSignal, heatmaps?: HeatmapCaptures) {
   await withLock("cycle", async (db) => {
     const config = await bot(db);
     if (Date.now() - closeAt > startWindowMs || !config.running || !config.startedAt || config.startedAt.getTime() > closeAt) return;
@@ -189,7 +225,7 @@ export async function runCycle(closeAt: number, signal?: AbortSignal) {
         recordSignal(db, cycle, symbol, "Error", "Stored Bybit credentials could not be decrypted.")));
       return;
     }
-    const decisions = await Promise.all(claimed.map((symbol) => evaluate(db, exchange, cycle, symbol)));
+    const decisions = await Promise.all(claimed.map((symbol) => evaluate(db, exchange, cycle, symbol, heatmaps)));
     let reserved = 0;
     for (const result of decisions) {
       if (!result) continue;
@@ -314,6 +350,7 @@ async function syncPnl() {
 }
 
 export async function runWorker(signal: AbortSignal) {
+  const heatmaps: HeatmapCaptures | undefined = process.env.TRADING_LIQUIDATION_HEATMAP === "false" ? undefined : new Map();
   async function repeat(task: () => Promise<void>, delay: () => number) {
     while (!signal.aborted) {
       try {
@@ -329,11 +366,17 @@ export async function runWorker(signal: AbortSignal) {
     repeat(reconcileAccounts, () => 6_000),
     repeat(syncPnl, () => 60_000),
     repeat(async () => {
-      const close = eligibleClose(Date.now());
-      if (close !== null) await runCycle(close, signal);
+      const now = Date.now();
+      const close = eligibleClose(now);
+      if (close !== null) await runCycle(close, signal, heatmaps);
+      const sweepStart = eligibleHeatmapStart(now);
+      if (heatmaps && sweepStart !== null && !signal.aborted) await captureHeatmaps(heatmaps, sweepStart);
     }, () => {
       const now = Date.now();
-      return (Math.floor((now - settlementMs) / intervalMs) + 1) * intervalMs + settlementMs - now;
+      const nextEvaluation = nextCandleClose(now - settlementMs) + settlementMs;
+      if (!heatmaps) return nextEvaluation - now;
+      const nextCapture = nextCandleClose(now + heatmapLeadMs) - heatmapLeadMs;
+      return Math.min(nextEvaluation, nextCapture) - now;
     }),
   ]);
 }
