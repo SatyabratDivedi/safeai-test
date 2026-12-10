@@ -1,0 +1,238 @@
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { isIPv4 } from "node:net";
+import { NextRequest, NextResponse } from "next/server";
+import { geminiConfig, GeminiConfigError } from "../../../lib/trading/analysis.ts";
+import { Bybit, BybitError } from "../../../lib/trading/bybit.ts";
+import { validSettings } from "../../../lib/trading/risk.ts";
+import {
+  accounts, bot, dashboardHistory, encryptionConfigured, saveAccount, saveSettings, seal, setRunning, transaction, unseal,
+} from "../../../lib/trading/store.ts";
+import { defaults } from "../../../lib/trading/types.ts";
+import type { Credentials, Dashboard, KeyIpPermissions, Settings } from "../../../lib/trading/types.ts";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const cookieName = "tradepilot_session";
+const maxAge = 8 * 60 * 60;
+const privateHeaders = { "Cache-Control": "private, no-store" };
+
+function json(body: object, status = 200) {
+  return NextResponse.json(body, { status, headers: privateHeaders });
+}
+
+function password() {
+  const configured = process.env.TRADING_ADMIN_PASSWORD ?? "";
+  return configured.length >= 24 ? configured : "";
+}
+
+function equal(a: string, b: string) {
+  const hash = (value: string) => createHash("sha256").update(value).digest();
+  return timingSafeEqual(hash(a), hash(b));
+}
+
+function signature(expiry: string, secret: string) {
+  return createHmac("sha256", secret).update(`tradepilot-session:${expiry}`).digest("base64url");
+}
+
+function authorized(request: NextRequest) {
+  const secret = password();
+  const [expiry, mac] = request.cookies.get(cookieName)?.value.split(".") ?? [];
+  return Boolean(secret && expiry && mac && /^\d+$/.test(expiry) && Number(expiry) > Date.now() &&
+    equal(mac, signature(expiry, secret)));
+}
+
+function currentOrigin(request: NextRequest) {
+  return new URL(process.env.TRADING_APP_ORIGIN || request.url);
+}
+
+function emptyDashboard(authenticated: boolean, error?: string): Dashboard {
+  return {
+    authenticated, configured: Boolean(password() && process.env.DATABASE_URL && encryptionConfigured()),
+    settings: defaults, connected: { testnet: false, mainnet: false }, running: false,
+    workerAt: null, snapshot: null, currentSignals: [], decisions: [], pnl: [], error,
+  };
+}
+
+export async function GET(request: NextRequest) {
+  const authenticated = authorized(request);
+  if (!authenticated) return json(emptyDashboard(false));
+  try {
+    const [config, credentials] = await Promise.all([bot(), accounts()]);
+    const account = credentials.find(({ environment }) => environment === config.environment);
+    const history = await dashboardHistory(config.environment, account?.accountId ?? "", config.generation);
+    const settings: Settings = {
+      environment: config.environment, orderType: config.orderType, leverage: config.leverage,
+      riskPercent: config.riskPercent, minConfidence: config.minConfidence,
+    };
+    return json({
+      authenticated: true, configured: encryptionConfigured(), settings,
+      running: config.running, workerAt: config.workerAt?.getTime() ?? null,
+      connected: {
+        testnet: credentials.some(({ environment }) => environment === "testnet"),
+        mainnet: credentials.some(({ environment }) => environment === "mainnet"),
+      }, ...history,
+    } satisfies Dashboard);
+  } catch {
+    return json(emptyDashboard(true, "Trading database is unavailable. Check DATABASE_URL and run the migration."), 503);
+  }
+}
+
+class RequestError extends Error {
+  status: number;
+
+  constructor(message: string, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function readSettings(value: unknown) {
+  if (!value || typeof value !== "object" || !validSettings(value as Partial<Settings>)) {
+    throw new RequestError("Choose leverage from 1× to 5×, risk from 0.1% to 2%, and confidence from 75% to 100%.");
+  }
+  return value as Settings;
+}
+
+function readCredentials(key: unknown, secret: unknown): Credentials | null {
+  if (key === "" && secret === "") return null;
+  if (typeof key !== "string" || typeof secret !== "string" ||
+    !/^[\w-]{8,128}$/.test(key) || !/^[\w-]{16,256}$/.test(secret)) {
+    throw new RequestError("Enter both the Bybit HMAC API key and its secret, or leave both fields blank.");
+  }
+  return { key, secret };
+}
+
+async function configure(body: Record<string, unknown>) {
+  const settings = readSettings(body.settings);
+  const credentials = readCredentials(body.key, body.secret);
+  const before = await bot();
+  if (before.running) throw new RequestError("Pause the bot before changing settings.", 409);
+  const verified = credentials ? await new Bybit(settings.environment, credentials).validateKey() : null;
+  await transaction(async (db) => {
+    const current = await bot(db, true);
+    if (current.running || current.generation !== before.generation) {
+      throw new RequestError("Bot state changed. Refresh settings and try again.", 409);
+    }
+    if (credentials && verified) {
+      const { accountId, canTrade } = verified;
+      const account = (await accounts(db)).find(({ environment }) => environment === settings.environment);
+      if (account && account.accountId !== accountId) {
+        const unresolved = await db.query(`SELECT 1 FROM tradepilot.orders WHERE environment=$1 AND account_id=$2
+          AND NOT settled LIMIT 1`, [account.environment, account.accountId]);
+        if (unresolved.rowCount) throw new RequestError("The previous account has an order awaiting confirmation.", 409);
+      }
+      await saveAccount(db, { accountId, canTrade, environment: settings.environment,
+        sealed: seal(credentials, settings.environment, accountId) });
+    }
+    await saveSettings(db, settings);
+  });
+}
+
+async function keyIpPermissions(environment: unknown): Promise<KeyIpPermissions> {
+  if (environment !== "testnet" && environment !== "mainnet") {
+    throw new RequestError("Choose Testnet or Mainnet.");
+  }
+  const account = (await accounts()).find((connection) => connection.environment === environment);
+  if (!account) throw new RequestError("Save a Bybit key for this environment first.", 404);
+  const { allowedIps } = await new Bybit(environment, unseal(account)).validateKey();
+  return { allowedIps };
+}
+
+async function dashboardOutboundIp() {
+  try {
+    const response = await fetch("https://api.ipify.org", {
+      cache: "no-store", redirect: "error", signal: AbortSignal.timeout(5_000),
+    });
+    if (response.ok) {
+      const ip = (await response.text()).trim();
+      if (isIPv4(ip)) return { ip };
+    }
+  } catch {
+    // The lookup may be unavailable on hosts with restricted outbound networking.
+  }
+  throw new RequestError("Could not detect the dashboard’s public IPv4. Check from the host running TradePilot.", 502);
+}
+
+async function start(environmentConfirmation: unknown) {
+  const config = await bot();
+  if (config.running) return;
+  if (config.environment === "mainnet" && environmentConfirmation !== "mainnet") {
+    throw new RequestError("Confirm that you want to start Mainnet trading.", 409);
+  }
+  if (!config.workerAt || Date.now() - config.workerAt.getTime() > 45_000) {
+    throw new RequestError("Start the trading worker and wait for it to connect.", 409);
+  }
+  geminiConfig();
+  const account = (await accounts()).find(({ environment }) => environment === config.environment);
+  if (!account) throw new RequestError("Save a Bybit API key for the selected environment in Trading settings.", 409);
+  const exchange = new Bybit(account.environment, unseal(account));
+  const permissions = await exchange.validateKey();
+  if (permissions.accountId !== account.accountId) {
+    throw new RequestError("The connected Bybit account has changed. Save its API key again in Trading settings.", 409);
+  }
+  if (!permissions.canTrade) {
+    throw new RequestError("Set the saved Bybit key to Read-Write and enable Contract Order and Position permissions.", 409);
+  }
+  if (await exchange.marginMode() !== "ISOLATED_MARGIN") {
+    throw new RequestError("Enable isolated margin on the connected Bybit Unified Trading Account.", 409);
+  }
+  await transaction(async (db) => {
+    const latest = await bot(db, true);
+    if (latest.generation !== config.generation) throw new RequestError("Bot settings changed. Try again.", 409);
+    await setRunning(db, true);
+  });
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    const origin = currentOrigin(request);
+    const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname);
+    if (request.headers.get("origin") !== origin.origin || (origin.protocol !== "https:" && !loopback)) {
+      return json({ error: "Send controls from the dashboard over HTTPS or local loopback." }, 403);
+    }
+    if (!request.headers.get("content-type")?.startsWith("application/json")) return json({ error: "Use JSON." }, 415);
+    const raw = await request.text();
+    if (raw.length > 4_096) return json({ error: "Request is too large." }, 413);
+    let body: Record<string, unknown>;
+    try {
+      body = JSON.parse(raw);
+      if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error();
+    } catch {
+      return json({ error: "Invalid request." }, 400);
+    }
+    if (body.action === "login") {
+      const secret = password();
+      if (!secret) return json({ error: "Set a trading admin password of at least 24 characters." }, 503);
+      if (typeof body.password !== "string" || !equal(body.password, secret)) {
+        return json({ error: "Invalid dashboard password." }, 401);
+      }
+      const expiry = String(Date.now() + maxAge * 1000);
+      const reply = json({ ok: true });
+      reply.cookies.set(cookieName, `${expiry}.${signature(expiry, secret)}`,
+        { httpOnly: true, sameSite: "strict", secure: origin.protocol === "https:", path: "/", maxAge });
+      return reply;
+    }
+    if (!authorized(request)) return json({ error: "Sign in to manage the trading bot." }, 401);
+    if (body.action === "dashboard-outbound-ip") return json(await dashboardOutboundIp());
+    if (body.action === "key-ip-permissions") return json(await keyIpPermissions(body.environment));
+    if (body.action === "logout") {
+      const reply = json({ ok: true });
+      reply.cookies.delete(cookieName);
+      return reply;
+    }
+    if (body.action === "pause") await transaction((db) => setRunning(db, false));
+    else if (body.action === "settings") await configure(body);
+    else if (body.action === "start") await start(body.confirmEnvironment);
+    else return json({ error: "Unknown trading action." }, 400);
+    return json({ ok: true });
+  } catch (error) {
+    if (error instanceof RequestError) return json({ error: error.message }, error.status);
+    if (error instanceof GeminiConfigError) return json({ error: error.message }, 409);
+    if (error instanceof BybitError) return json({ error: error.message }, 422);
+    if (error instanceof Error && /^(Use a Unified |Bybit |TRADING_ENCRYPTION_KEY)/.test(error.message)) {
+      return json({ error: error.message }, 422);
+    }
+    return json({ error: "A dependency is unavailable. Check the trading worker, database, and Bybit connection." }, 503);
+  }
+}

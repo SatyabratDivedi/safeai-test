@@ -1,24 +1,41 @@
-# ServiceLens
+# TradePilot
 
-ServiceLens is a Next.js App Router dashboard for daily service traffic, reliability, latency, and spend. The dashboard and its API use the same filtering and aggregation code.
+TradePilot is a Next.js dashboard and Node.js worker for Bybit USDT perpetuals. It monitors BTCUSDT, ETHUSDT, and SOLUSDT, shows the latest AI signal for each market, and tracks filled entries and realized PnL in PostgreSQL.
 
 ## Run locally
 
-With Node.js 22.13 or later and npm installed, run:
+Use Node.js 22.13 or later. Install dependencies with `npm ci`. Add these values to `.env.local` for both the dashboard and worker.
 
-```sh
-npm ci && npm run dev
-```
+| Variable | Value |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection string. For Supabase, use the direct endpoint or session pooler because the worker uses session advisory locks. |
+| `TRADING_ENCRYPTION_KEY` | Base64-encoded 32-byte key. Generate it with `openssl rand -base64 32` and keep it stable across restarts. |
+| `TRADING_ADMIN_PASSWORD` | A strong dashboard password of at least 24 characters. Generate one with `openssl rand -hex 24`. |
+| `GEMINI_API_KEY` | Required Gemini API key from Google AI Studio. |
+| `GEMINI_MODEL` | Required Gemini model ID with structured output support, such as `gemini-3.5-flash-lite`. |
+| `TRADING_APP_ORIGIN` | Public HTTPS origin for a proxied deployment. For local development use `http://localhost:3000` or leave it unset. |
 
-Open [the dashboard](http://localhost:3000) or [the JSON API](http://localhost:3000/api/usage). No environment variables or database are required. Run `npm test` for the data-handling tests, or `npm run build` to check the production build.
+Run `npm run trading:migrate` once for the database. In separate terminals run `npm run dev` and `npm run trading:worker`. Open [TradePilot](http://localhost:3000), sign in, and open **Trading settings**. Choose Testnet and save a Bybit HMAC UTA key limited to derivatives **Order** and **Position** permissions. In Bybit, enable isolated margin and one-way positions, and keep auto-add margin off for the tracked markets. Then select **Start bot**. The dashboard and continuously running worker are separate processes and share the same database. Use `npm run build` and `npm start` for a production web process.
 
-## Dashboard
+For an existing installation, stop the worker and run `npm run trading:migrate` before restarting the updated dashboard and worker.
 
-- Filter by service and an inclusive date range. Search for terms in the service, region, or ISO date.
-- Check total requests, request-weighted error rate, and net cost for the current selection. The request chart and insight reflect the same filters as the table.
-- The reliability insight compares the latest two windows of up to seven reporting days each. A service must have records on each reporting day in both windows and requests in both windows. The dashboard highlights the largest increase of at least 0.01 percentage points. If none qualifies, it shows the selected service with the highest error rate.
+Restart the dashboard and worker after changing Gemini environment variables.
 
-## API
+In **Trading settings → API key permissions**, use **Check dashboard IP** before saving a key. It looks up the dashboard server’s public IPv4 through ipify. Open Bybit API Management for the selected environment and bind that address to the key. If the trading worker uses a separate network, run `curl -fsS https://api.ipify.org` from the worker host or container and bind that address too. Then save the key and use **Check IP allowlist** to read its current bindings from Bybit.
+
+## Execution behavior
+
+- The worker starts evaluations three seconds after each five-minute candle close. **Current signals** shows **Processing** while analysis runs and replaces each market’s result on the next cycle. The worker fetches up to 300 closed candles for indicator warmup and sends the latest 50 to the model. The model receives the current funding rate and the sum of funding rates settled over the previous 24 hours.
+- **Filled entries** records signals once Bybit confirms a fill, including partial fills. Those entries retain the latest 100 candles from their evaluation. Existing databases keep their older evaluation rows, and the dashboard history lists entries with fills.
+- The default entry is a limit order with immediate-or-cancel. Market entry is also available. Both request full-position, mark-price TP/SL in the entry request. The app recalculates reward-to-risk, enforces the tighter of the 1.5% and 2× ATR stop caps, and sizes against USDT balance, available isolated margin, fees, and instrument precision. The calculated risk is an estimate. Market fills and stop fills can slip.
+- **Pause bot** prevents new order submissions after the control takes effect. An exchange request already underway can still fill, and open positions keep their existing TP/SL orders. A submission with an unknown outcome blocks new entries on that account while the worker reconciles it with Bybit.
+- The dashboard checks for updates every five seconds. Closed PnL starts with a seven-day Bybit import for the connected account and tracked markets, then syncs incrementally. It includes manual closes reported by Bybit.
+- Testnet is selected by default. Mainnet requires its own credentials and confirmation when starting the bot.
+
+Run `npm test` for the candle, risk, and data-handling tests.
+
+## ServiceLens usage API
+
 
 `GET /api/usage` returns `data`, `pagination`, `filters`, `summary`, `insight`, and `dataset` metadata. Each row contains the date, service, region, requests, errors, p95 latency in milliseconds, and cost in USD.
 

@@ -30,7 +30,8 @@
     "**/*.tsx",
     "**/*.mts",
     ".next/types/**/*.ts",
-    ".next/dev/types/**/*.ts"
+    ".next/dev/types/**/*.ts",
+    "app/trading/page.js"
   ],
   "exclude": [
     "node_modules"

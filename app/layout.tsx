@@ -3,8 +3,8 @@ import { Providers } from "./providers";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Service usage · ServiceLens",
-  description: "Monitor traffic, reliability, and spend across your services.",
+  title: "TradePilot · Trading dashboard",
+  description: "Bybit perpetual markets, AI decisions, and automated trading controls.",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
