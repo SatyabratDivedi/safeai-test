@@ -8,7 +8,7 @@ import {
 import type { averages, structure, tradeLevels } from "../../lib/trading/chart";
 import type { ChartInterval } from "../../lib/trading/chart-intervals";
 import type { Candle, Symbol } from "../../lib/trading/types";
-import { localTime, money } from "./format";
+import { liquidationEstimate, localTime, money } from "./format";
 import type { ChartView } from "./chart-history";
 import type { Heatmap } from "./heatmap";
 
@@ -152,7 +152,7 @@ function mountPlot(host: HTMLElement, bars: boolean, interval: ChartInterval, co
           const length = width * (0.05 + strength * 0.55);
           const height = 1 + 2 * strength;
           bands.push({ left: width - length, center,
-            title: `${level.side} · ${money(level.price)} · Est. $${money(level.intensity)}` });
+            title: `${level.side} · ${money(level.price)} · Est. $${liquidationEstimate(level.intensity)}` });
           ctx.globalAlpha = 0.08 + 0.38 * ratio;
           ctx.fillStyle = `color-mix(in oklab, ${colors.warning} ${ratio * 100}%, ${colors.violet})`;
           ctx.fillRect(width - length, center - height / 2, length, height);

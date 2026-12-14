@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { GET as historyGET } from "../app/api/market-history/route.ts";
 import { GET } from "../app/api/liquidations/route.ts";
+import { liquidationEstimate } from "../components/trading/format.ts";
 import { averages, mergeCandles, spreadLabels, structure, tradeLevels } from "../lib/trading/chart.ts";
 import { chartCandles, chartIntervals } from "../lib/trading/chart-intervals.ts";
 import { indicators } from "../lib/trading/analysis.ts";
@@ -11,6 +12,15 @@ const candles = Array.from({ length: 300 }, (_, i) => ({
   start: i * intervalMs, open: 100, high: 102 + Math.sin(i), low: 98 + Math.sin(i),
   close: 100 + Math.sin(i), volume: 10,
 }));
+
+test("liquidation estimates truncate millions and billions to two decimals", () => {
+  assert.equal(liquidationEstimate(999_999), "999,999.00");
+  assert.equal(liquidationEstimate(1_000_000), "1.00M");
+  assert.equal(liquidationEstimate(22_299_705.04), "22.29M");
+  assert.equal(liquidationEstimate(999_999_999), "999.99M");
+  assert.equal(liquidationEstimate(1_000_000_000), "1.00B");
+  assert.equal(liquidationEstimate(2_349_000_000), "2.34B");
+});
 
 test("chart EMAs match worker warmup across ranges without inventing earlier values", () => {
   const expected = indicators(candles);
