@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Heading } from "@astryxdesign/core/Heading";
 import { HStack } from "@astryxdesign/core/HStack";
 import { proportional, Table } from "@astryxdesign/core/Table";
@@ -46,7 +46,7 @@ function cell(key: keyof MarketOverview, market?: MarketOverview) {
   return key === "histogram" ? number : "$" + number;
 }
 
-export function LiveMarketOverview() {
+export function useMarketOverview() {
   const [snapshot, setSnapshot] = useState<OverviewSnapshot | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -80,16 +80,37 @@ export function LiveMarketOverview() {
     };
   }, []);
 
+  return useMemo(() => ({ snapshot, failed }), [snapshot, failed]);
+}
+
+export function LiveMarketOverview({ snapshot, failed }: ReturnType<typeof useMarketOverview>) {
+  const [selected, setSelected] = useState<typeof symbols[number]>("BTCUSDT");
   return (
-    <VStack as="section" gap={3} aria-labelledby="market-overview-heading">
+    <VStack as="section" className="indicator-panel" gap={3} aria-labelledby="market-overview-heading">
       <HStack align="center" justify="between" wrap="wrap" gap={2}>
-        <Heading level={2} id="market-overview-heading" className="trade-section-title">Live market overview</Heading>
+        <Heading level={2} id="market-overview-heading" className="trade-section-title">Technical indicators</Heading>
         <Text type="supporting" color="secondary">
           Bybit Mainnet · 5m {snapshot ? `· Closed ${localTime(snapshot.closeAt)} local time` : !failed && "· Loading…"}
         </Text>
       </HStack>
+      <VStack gap={3} className="compact-indicators">
+        <HStack gap={1} className="trade-tabs" aria-label="Indicator market">
+          {symbols.map(symbol => (
+            <button key={symbol} type="button" aria-pressed={selected === symbol} onClick={() => setSelected(symbol)}>
+              {symbol.slice(0, 3)}
+            </button>
+          ))}
+        </HStack>
+        <dl className="trade-table-panel">
+          {rows.map(({ key, label }) => (
+            <HStack key={key} gap={2} justify="between" align="center">
+              <dt>{label}</dt><dd>{cell(key, snapshot?.markets[selected])}</dd>
+            </HStack>
+          ))}
+        </dl>
+      </VStack>
       <section className="trade-table-panel trade-market-overview" aria-label="Five-minute indicators">
-        <Table data={rows} idKey="key" density="compact" dividers="grid" hasHover columns={[
+        <Table data={rows} idKey="key" density="compact" dividers="rows" hasHover columns={[
           { key: "label", header: "Indicator", width: proportional(1.25, { minWidth: 170 }) },
           ...symbols.map((symbol) => ({
             key: symbol, header: symbol, align: "end" as const, width: proportional(1, { minWidth: 144 }),

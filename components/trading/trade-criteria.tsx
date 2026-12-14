@@ -59,10 +59,21 @@ export const TradeCriteria = memo(function TradeCriteria() {
   return (
     <VStack as="section" id="trade-criteria" aria-labelledby="trade-criteria-heading" gap={3}>
       <Heading level={2} id="trade-criteria-heading" className="trade-section-title">
-        On what basis do we take a trade?
+        Trade criteria
       </Heading>
+      <section className="trade-table-panel compact-criteria" aria-label="Trading indicators and checks">
+        {criteria.map(({ indicator, purpose, check }) => (
+          <details key={indicator}>
+            <summary>{indicator}</summary>
+            <VStack gap={1}>
+              <Text weight="semibold">{purpose}</Text>
+              <Text color="secondary">{check}</Text>
+            </VStack>
+          </details>
+        ))}
+      </section>
       <section className="trade-table-panel trade-market-overview" aria-label="Trading indicators and checks">
-        <Table data={criteria} idKey="indicator" density="compact" dividers="grid" hasHover columns={[
+        <Table data={criteria} idKey="indicator" density="compact" dividers="rows" hasHover columns={[
           { key: "indicator", header: "Indicator", width: proportional(1, { minWidth: 150 }) },
           { key: "purpose", header: "Purpose", width: proportional(1.3, { minWidth: 175 }) },
           { key: "check", header: "What we check", width: proportional(3, { minWidth: 280 }) },

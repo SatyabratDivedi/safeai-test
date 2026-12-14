@@ -20,4 +20,4 @@ export function marketOverview(candles: Candle[]) {
 }
 
 export type MarketOverview = ReturnType<typeof marketOverview>;
-export type OverviewSnapshot = { closeAt: number; markets: Partial<Record<Symbol, MarketOverview>> };
+export type OverviewSnapshot = { closeAt: number; markets: Partial<Record<Symbol, MarketOverview & { candles: Candle[] }>> };

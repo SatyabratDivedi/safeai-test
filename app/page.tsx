@@ -10,77 +10,48 @@ import { Text } from "@astryxdesign/core/Text";
 import { TopNav, TopNavHeading, TopNavItem } from "@astryxdesign/core/TopNav";
 import { VStack } from "@astryxdesign/core/VStack";
 import {
-  Activity as Pulse, ArrowDownRight, ArrowUpRight, Bitcoin, CircleAlert, Clock3, Layers3, Link2,
-  LogIn, LogOut, Pause, Play, Radio, Settings2, ShieldCheck, Wallet,
+  Activity as Pulse, Bot, ChartNoAxesCombined, CircleAlert, Clock3, LayoutGrid, Link2,
+  LogIn, LogOut, Pause, Play, Settings2, ShieldCheck, Wallet,
 } from "lucide-react";
 import { Activity } from "../components/trading/activity";
 import { MainnetConfirmation, SettingsModal, SignIn } from "../components/trading/controls";
-import { localTime, money, signed } from "../components/trading/format";
+import { localTime, money } from "../components/trading/format";
 import { MarketChart } from "../components/trading/market-chart";
-import { LiveMarketOverview } from "../components/trading/market-overview";
+import { Countdown, StatusArt } from "../components/trading/status-art";
+import { LiveMarketOverview, useMarketOverview } from "../components/trading/market-overview";
 import { TradeCriteria } from "../components/trading/trade-criteria";
-import { defaults, nextCandleClose, symbols } from "../lib/trading/types";
-import type { Asset, Dashboard, Symbol } from "../lib/trading/types";
+import { defaults, nextCandleClose } from "../lib/trading/types";
+import type { Dashboard } from "../lib/trading/types";
 
-const assets = {
-  BTCUSDT: { name: "Bitcoin", short: "BTC", icon: Bitcoin },
-  ETHUSDT: { name: "Ethereum", short: "ETH", icon: Layers3 },
-  SOLUSDT: { name: "Solana", short: "SOL", icon: Pulse },
-};
+const navigation = [
+  { id: "overview", label: "Overview", icon: LayoutGrid },
+  { id: "markets", label: "Markets", icon: ChartNoAxesCombined },
+  { id: "activity", label: "Activity", icon: Pulse },
+  { id: "strategy", label: "Strategy", icon: ShieldCheck },
+];
 
-function AssetCard({ symbol, asset }: { symbol: Symbol; asset?: Asset }) {
-  const { name, short, icon: Icon } = assets[symbol];
-  const ticker = asset?.ticker;
-  const change = ticker?.change24h;
-  const up = (change ?? 0) >= 0;
-  const positions = asset?.positions;
+function Navigation() {
+  const [active, setActive] = useState("overview");
+  useEffect(() => {
+    function update() {
+      const visible = navigation.filter(({ id }) => (document.getElementById(id)?.getBoundingClientRect().top ?? Infinity) <= 140);
+      setActive(visible.at(-1)?.id ?? "overview");
+    }
+    update();
+    window.addEventListener("scroll", update, { passive: true });
+    return () => window.removeEventListener("scroll", update);
+  }, []);
   return (
-    <Card className="trade-asset-card" padding={4}>
-      <VStack gap={3}>
-        <HStack justify="between" align="center" gap={2}>
-          <HStack gap={2} align="center">
-            <HStack className={`trade-asset-icon trade-asset-${short.toLowerCase()}`} align="center" justify="center">
-              <Icon size={18} aria-hidden />
-            </HStack>
-            <VStack gap={0}>
-              <Heading level={3} className="trade-asset-symbol">{symbol}</Heading>
-              <Text color="secondary" type="supporting">{name}</Text>
-            </VStack>
-          </HStack>
-          {change != null && <HStack className={up ? "trade-positive trade-change" : "trade-negative trade-change"} align="center" gap={1}>
-            {up ? <ArrowUpRight size={14} aria-hidden /> : <ArrowDownRight size={14} aria-hidden />}
-            <Text className="tabular-nums">24h {signed(change * 100, "%")}</Text>
-          </HStack>}
-        </HStack>
-        <HStack justify="between" align="end" gap={2} wrap="wrap">
-          <p className="trade-price tabular-nums">{money(ticker?.last)} <small>USDT</small></p>
-          <Text color="secondary" type="supporting">Mark {money(ticker?.mark)}</Text>
-        </HStack>
-        {positions?.length ? positions.map((position) => (
-          <VStack key={position.side} className="trade-position" gap={2}>
-            <HStack justify="between" align="center" gap={1}>
-              <Text className={`trade-pill ${position.side === "Long" ? "trade-positive" : "trade-negative"}`}>{position.side}</Text>
-              <Text className={`tabular-nums ${position.unrealizedPnl >= 0 ? "trade-positive" : "trade-negative"}`}>
-                {signed(position.unrealizedPnl, " USDT")}
-              </Text>
-            </HStack>
-            <HStack as="dl" gap={3} justify="between" className="trade-levels">
-              <dt>TP</dt><dd>{money(position.takeProfit)}</dd>
-              <dt>SL</dt><dd>{money(position.stopLoss)}</dd>
-            </HStack>
-          </VStack>
-        )) : (
-          <HStack className="trade-position" justify="between" align="center" gap={1}>
-            <Text color="secondary" type="supporting">{positions ? "No open position" : "Position unavailable"}</Text>
-            <Text color="secondary" type="supporting">PnL —</Text>
-          </HStack>
-        )}
-      </VStack>
-    </Card>
+    <HStack className="section-nav" gap={2}>
+      {navigation.map(({ id, label, icon: Icon }) => (
+        <TopNavItem key={id} label={label} href={`#${id}`} isSelected={active === id} icon={<Icon size={16} />} />
+      ))}
+    </HStack>
   );
 }
 
 export default function TradingDashboard() {
+  const overview = useMarketOverview();
   const [data, setData] = useState<Dashboard | null>(null);
   const [now, setNow] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -148,7 +119,7 @@ export default function TradingDashboard() {
   const live = Boolean(heartbeat && now - heartbeat < 45_000);
   const snapshot = data?.snapshot;
   const stale = Boolean(snapshot && now - snapshot.updatedAt > 45_000);
-  const marketData = stale || !snapshot ? [] : snapshot.assets;
+  const marketData = stale ? undefined : snapshot?.assets;
   const seconds = now ? Math.ceil((nextCandleClose(now) - now) / 1000) : null;
   const countdown = seconds == null ? "—" :
     `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
@@ -161,16 +132,15 @@ export default function TradingDashboard() {
     <AppShell height="auto" variant="wash" topNav={
       <TopNav label="TradePilot navigation" heading={
         <TopNavHeading heading="TradePilot" headingHref="#overview" logo={
-          <HStack className="trade-brand" justify="center" align="center"><Pulse size={19} aria-hidden /></HStack>
+          <HStack className="trade-brand" justify="center" align="center"><svg viewBox="0 0 36 36" width="34" height="34" aria-hidden>
+            <path fill="currentColor" d="M1 23 14 4h8L9 23zm9 9L29 4h7L17 32zm14 0 9-13v13z" />
+          </svg></HStack>
         } />
-      } centerContent={<HStack className="section-nav" gap={2}>
-        <TopNavItem label="Overview" href="#overview" />
-        <TopNavItem label="Markets" href="#markets" />
-        <TopNavItem label="Activity" href="#activity" />
-      </HStack>} endContent={
+      } centerContent={<Navigation />} endContent={
         <HStack gap={2} align="center">
-          <Text className={`trade-venue trade-pill ${settings.environment === "mainnet" ? "trade-warning" : ""}`}>
-            {settings.environment === "mainnet" ? "Mainnet" : "Testnet"}
+          <Text className={`trade-venue ${settings.environment === "mainnet" ? "trade-warning" : ""}`}>
+            {data?.authenticated ? <><i className="trade-dot" aria-hidden />{settings.environment === "mainnet" ? "Mainnet" : "Testnet"}</> :
+              <><i className="trade-dot public-dot" aria-hidden />Public view</>}
           </Text>
           {data?.authenticated ? (
             <>
@@ -179,22 +149,22 @@ export default function TradingDashboard() {
               <Button label="Sign out" variant="ghost" icon={<LogOut size={17} />} isIconOnly
                 onClick={() => void run({ action: "logout" })} isDisabled={busy} />
             </>
-          ) : <Button label="Sign in" size="sm" icon={<LogIn size={15} />} onClick={() => setModal("signin")} />}
+          ) : <Button label="Sign in" size="md" icon={<LogIn size={15} />} onClick={() => setModal("signin")} />}
         </HStack>
       } />
     }>
-      <VStack className="trade-workspace" gap={5}>
+      <VStack className="trade-workspace" gap={6}>
         <header id="overview" className="trade-heading">
           <VStack gap={2}>
-            <HStack gap={2} align="center" className="trade-kicker"><Radio size={14} aria-hidden />Bybit UTA</HStack>
             <Heading level={1} className="trade-title">Trading overview</Heading>
-            <Text color="secondary">USDT perpetuals · 5-minute AI strategy</Text>
+            <Text color="secondary" className="trade-subtitle">Bybit UTA · USDT perpetuals · 5m AI strategy</Text>
           </VStack>
           <Button label={running ? "Pause bot" : "Start bot"} variant={running ? "destructive" : "primary"}
             icon={running ? <Pause size={16} /> : <Play size={16} />} isLoading={busy}
-            isDisabled={!data?.authenticated || (!running && (!connected || !live || Boolean(data.error)))}
+            isDisabled={!data || (data.authenticated && !running && (!connected || !live || Boolean(data.error)))}
             onClick={() => {
-              if (!running && settings.environment === "mainnet") setModal("mainnet");
+              if (!data?.authenticated) setModal("signin");
+              else if (!running && settings.environment === "mainnet") setModal("mainnet");
               else void run({ action: running ? "pause" : "start" });
             }} />
         </header>
@@ -205,46 +175,38 @@ export default function TradingDashboard() {
 
         <section className="trade-summary" aria-label="Bot and account status">
           <VStack gap={2}>
-            <HStack gap={2} align="center" className="trade-summary-label"><Pulse size={16} aria-hidden /> Bot status</HStack>
+            <HStack gap={2} align="center" className="trade-summary-label"><Bot size={18} aria-hidden /> Bot status</HStack>
             <p className="trade-summary-value">
               <i className={`trade-dot ${running && live ? "trade-dot-live" : ""}`} aria-hidden />
-              {running ? live ? "Running" : "Worker offline" : "Paused"}
+              {!data?.authenticated ? "Signed out" : running ? live ? "Running" : "Worker offline" : "Paused"}
             </p>
-            <Text type="supporting" color="secondary">{live ? "Worker connected" : "Waiting for worker"}</Text>
+            <Text type="supporting" color="secondary">{!data?.authenticated ? "Sign in to monitor" : live ? "Worker connected" : "Waiting for worker"}</Text>
           </VStack>
           <VStack gap={2}>
-            <HStack gap={2} align="center" className="trade-summary-label"><Clock3 size={16} aria-hidden /> Next 5m close</HStack>
-            <p className="trade-summary-value tabular-nums">{countdown}</p>
-            <Text type="supporting" color="secondary">{now ? `${localTime(nextCandleClose(now))} local time · +3s settlement` : "5-minute interval"}</Text>
+            <HStack gap={2} align="center" className="trade-summary-label"><Clock3 size={16} aria-hidden /> Next candle close</HStack>
+            <Countdown time={countdown} />
+            <Text type="supporting" color="secondary">{now ? `${localTime(nextCandleClose(now))} local · +3s settlement` : "5-minute interval"}</Text>
           </VStack>
           <VStack gap={2}>
-            <HStack gap={2} align="center" className="trade-summary-label"><Wallet size={16} aria-hidden /> USDT equity</HStack>
-            <p className="trade-summary-value tabular-nums">{money(stale ? null : snapshot?.balance?.equity)}</p>
+            <HStack gap={2} align="center" className="trade-summary-label"><Wallet size={16} aria-hidden /> Account equity</HStack>
+            <p className="trade-summary-value">{money(stale ? null : snapshot?.balance?.equity)} <small>USDT</small></p>
             <Text type="supporting" color="secondary">{snapshot?.balance?.available != null && !stale
-              ? `${money(snapshot.balance.available)} USDT available` : connected ? "Waiting for wallet data" : "Bybit account disconnected"}</Text>
+              ? `${money(snapshot.balance.available)} USDT available` : !data?.authenticated ? "Sign in to view balance" : connected ? "Waiting for wallet data" : "No account connected"}</Text>
           </VStack>
+          <StatusArt />
         </section>
 
-        <VStack as="section" id="markets" gap={3} aria-labelledby="markets-heading">
-          <HStack align="end" justify="between" wrap="wrap" gap={2}>
-            <Heading id="markets-heading" level={2} className="trade-section-title">Markets</Heading>
-            <Text color="secondary" type="supporting">{snapshot && !stale
-              ? `Updated ${localTime(snapshot.updatedAt, true)}` : "BTC, ETH, and SOL"}</Text>
-          </HStack>
-          <section className="trade-assets" aria-label="Tracked perpetual markets">
-            {symbols.map((symbol) => <AssetCard key={symbol} symbol={symbol} asset={marketData.find((asset) => asset.symbol === symbol)} />)}
-          </section>
-        </VStack>
+        <MarketChart assets={marketData} overview={overview} environment={settings.environment} />
 
-        <LiveMarketOverview />
-        <TradeCriteria />
+        <Activity key={settings.environment} currentSignals={data?.currentSignals ?? []}
+          decisions={data?.decisions ?? []} pnl={data?.pnl ?? []} running={running} />
 
-        <section className="trade-overview" aria-label="Market chart and strategy">
-          <MarketChart assets={marketData} />
+        <section id="strategy" className="trade-overview" aria-label="Trading strategy">
+          <LiveMarketOverview {...overview} />
           <Card padding={5} className="trade-strategy">
             <VStack gap={4}>
               <HStack gap={2} justify="between" align="center">
-                <Heading level={2} className="trade-section-title">Strategy settings</Heading>
+                <Heading level={2} className="trade-section-title">{data?.authenticated ? "Strategy settings" : "Strategy defaults"}</Heading>
                 <ShieldCheck size={19} aria-hidden />
               </HStack>
               <dl className="trade-settings-list">
@@ -256,16 +218,14 @@ export default function TradingDashboard() {
               </dl>
               <HStack gap={2} align="center" className="trade-exchange">
                 <Link2 size={15} aria-hidden />
-                <Text color="secondary" type="supporting">{connected ? "Bybit key saved" : "Bybit account disconnected"}</Text>
+                <Text color="secondary" type="supporting">{connected ? "Bybit key saved" : "No account connected"}</Text>
               </HStack>
               <Button label={!data?.authenticated ? "Sign in to configure" : "Edit settings"} variant="secondary"
                 isDisabled={running || Boolean(data?.error)} onClick={() => setModal(data?.authenticated ? "settings" : "signin")} />
             </VStack>
           </Card>
         </section>
-
-        <Activity key={settings.environment} currentSignals={data?.currentSignals ?? []}
-          decisions={data?.decisions ?? []} pnl={data?.pnl ?? []} running={running} />
+        <TradeCriteria />
       </VStack>
       {modal === "signin" && <SignIn command={command} close={() => setModal(null)} />}
       {modal === "settings" && data?.authenticated &&

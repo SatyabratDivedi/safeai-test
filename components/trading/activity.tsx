@@ -46,7 +46,7 @@ export function Activity({ currentSignals, decisions, pnl, running }: {
             </select>
           </label>
         </HStack>}
-        <section className="trade-table-scroll overflow-x-auto" aria-label={`${tabs[tab]} table`} tabIndex={0}>
+        <section className="trade-table-scroll" aria-label={`${tabs[tab]} table`} tabIndex={0}>
           {tab !== "pnl" ? (
             <table className="trade-table">
               <thead><tr>{["Candle close", "Market", "Signal", "Confidence", "Entry", "Take profit", "Stop loss", "Reasoning / status"]

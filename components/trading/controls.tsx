@@ -61,6 +61,7 @@ export function SignIn({ command, close }: { command: Command; close: () => void
     <Modal title="Sign in to TradePilot" close={close} busy={busy}>
       <form onSubmit={(event) => void submit(event, { action: "login", password })}>
         <VStack gap={4}>
+          <Text color="secondary">Sign in to view your balance, manage the bot and review trading activity.</Text>
           <TextInput label="Dashboard password" type="password" autoComplete="current-password"
             value={password} onChange={setPassword} hasAutoFocus />
           {error && <p className="trade-form-error" role="alert">{error}</p>}

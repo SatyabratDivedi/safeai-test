@@ -34,6 +34,7 @@ test("public overview shares requests and refreshes after the next candle settle
   const snapshot = await response.json();
   assert.equal(snapshot.closeAt, 300 * intervalMs);
   assert.deepEqual(Object.keys(snapshot.markets), [...symbols]);
+  assert.deepEqual(snapshot.markets.BTCUSDT.candles, history(1, 12).slice(-288));
   assert.equal(candles.mock.callCount(), 3);
   now += 1;
   assert.equal((await (await GET()).json()).closeAt, 301 * intervalMs);
