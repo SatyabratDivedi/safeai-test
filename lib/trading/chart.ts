@@ -1,18 +1,36 @@
 import { ema } from "./indicators.ts";
 import { intervalMs, type Candle, type Position, type Signal, type Symbol } from "./types.ts";
 
-export function averages(candles: Candle[], count: number) {
+// Both snapshots are ascending. Prefer the newer copy on overlap and
+// never draw a continuous chart across a gap in the feed.
+export function mergeCandles(older: Candle[], newer: Candle[], duration = intervalMs) {
+  if (!newer.length || !older.length || older.at(-1)!.start + duration < newer[0].start) return newer;
+  const overlap = older.findIndex(c => c.start >= newer[0].start);
+  return (overlap < 0 ? older : older.slice(0, overlap)).concat(newer);
+}
+
+export function averages(candles: Candle[], count: number, liveCount = candles.length) {
   const closes = candles.map(c => c.close);
+  // Loading earlier pages must not change the worker's live EMA readings.
+  function values(period: number) {
+    if (closes.length < period) return [];
+    const series = ema(closes, period);
+    if (liveCount >= period && liveCount < closes.length) {
+      const live = ema(closes.slice(-liveCount), period);
+      series.splice(series.length - live.length, live.length, ...live);
+    }
+    return series.slice(-count);
+  }
   return ([9, 21, 200] as const).map((period, i) => ({
     period,
     color: ["var(--market-warning)", "var(--color-accent)", "var(--wave-peak)"][i],
-    values: closes.length < period ? [] : ema(closes, period).slice(-count),
+    values: values(period),
   }));
 }
 
 // Confirm pivots only after the candles to their right have closed.
-export function structure(data: Candle[]) {
-  const width = Math.max(2, Math.round(data.length / 24));
+export function structure(data: Candle[], visibleCount = data.length) {
+  const width = Math.max(2, Math.round(visibleCount / 24));
   const pivots: { index: number; price: number; high: boolean }[] = [];
   for (let i = width; i < data.length - width; i++) {
     const window = data.slice(i - width, i + width + 1);

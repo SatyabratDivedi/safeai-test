@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { HStack } from "@astryxdesign/core/HStack";
 import type { liquidationMap } from "../../lib/trading/liquidation";
 import type { Symbol } from "../../lib/trading/types";
@@ -37,29 +37,14 @@ export function useHeatmap(symbol: Symbol, enabled: boolean, low: number, high: 
   }, [symbol, enabled]);
 
   const snapshot = enabled && result?.symbol === symbol ? result.snapshot : undefined;
-  const levels = snapshot?.levels.filter(l => l.intensity > 0 && l.price >= low && l.price <= high)
-    .sort((a, b) => a.intensity - b.intensity) ?? [];
-  return { snapshot, levels, peak: levels.at(-1) };
+  return useMemo(() => {
+    const levels = snapshot?.levels.filter(l => l.intensity > 0 && l.price >= low && l.price <= high)
+      .sort((a, b) => a.intensity - b.intensity) ?? [];
+    return { snapshot, levels, peak: levels.at(-1) };
+  }, [snapshot, low, high]);
 }
 
-type Heatmap = ReturnType<typeof useHeatmap>;
-
-export function HeatBands({ map, y }: { map: Heatmap; y: (price: number) => number }) {
-  const { levels, peak } = map;
-  if (!peak) return null;
-  return <g>
-    {levels.map(level => {
-      const strength = Math.sqrt(level.intensity / peak.intensity);
-      const height = 1.5 + 2 * strength;
-      const width = 12 + strength * 88;
-      return <rect key={level.side + level.price} x={100 - width} y={y(level.price) - height / 2}
-        width={width} height={height} opacity={.12 + .44 * strength}
-        fill={`color-mix(in oklab, var(--market-warning) ${strength ** 2 * 100}%, var(--sol-violet))`}>
-        <title>{level.side} · {money(level.price)} · Est. ${money(level.intensity)}</title>
-      </rect>;
-    })}
-  </g>;
-}
+export type Heatmap = ReturnType<typeof useHeatmap>;
 
 export function HeatLegend({ map: { snapshot, peak } }: { map: Heatmap }) {
   return <HStack gap={2} align="center" wrap="wrap" className="chart-info" role="status">

@@ -3,12 +3,12 @@ import type { Candle, Decision, Symbol } from "./types.ts";
 
 export const historySize = 300;
 
-export function closedCandles(rows: string[][], closeAt: number, minimum = 200): Candle[] {
+export function closedCandles(rows: string[][], closeAt: number, minimum = 200, duration = intervalMs): Candle[] {
   const candles = rows.map(([start, open, high, low, close, volume]) => ({
     start: Number(start), open: Number(open), high: Number(high), low: Number(low), close: Number(close), volume: Number(volume),
   })).filter(({ start }) => start < closeAt).sort((a, b) => a.start - b.start).slice(-historySize);
   if (candles.length < minimum || candles.some(({ start, open, high, low, close, volume }, index) =>
-    start !== closeAt - (candles.length - index) * intervalMs ||
+    start !== closeAt - (candles.length - index) * duration ||
     ![open, high, low, close].every((value) => Number.isFinite(value) && value > 0) ||
     high < Math.max(open, close) || low > Math.min(open, close) ||
     !Number.isFinite(volume) || volume < 0

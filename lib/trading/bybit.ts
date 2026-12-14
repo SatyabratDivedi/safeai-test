@@ -1,3 +1,4 @@
+import { chartIntervals, type ChartInterval } from "./chart-intervals.ts";
 import { createHmac } from "node:crypto";
 import { closedCandles, historySize } from "./analysis.ts";
 import { settlementMs, symbols } from "./types.ts";
@@ -131,14 +132,14 @@ export class Bybit {
     return result.marginMode;
   }
 
-  async candles(symbol: Symbol, closeAt: number, count = historySize) {
+  async candles(symbol: Symbol, closeAt: number, count = historySize, interval: ChartInterval = chartIntervals[0]) {
     const { result, time } = await this.request<{ symbol: Symbol; list: string[][] }>("/v5/market/kline", {
-      ...market(symbol), interval: "5", limit: count, end: closeAt - 1,
+      ...market(symbol), interval: interval.bybit, limit: count, end: closeAt - 1,
     });
     if (!Number.isFinite(time) || time < closeAt + settlementMs || result.symbol !== symbol || !Array.isArray(result.list)) {
       throw new Error("Waiting for Bybit to settle the requested candle.");
     }
-    return closedCandles(result.list, closeAt, Math.min(count, 200));
+    return closedCandles(result.list, closeAt, Math.min(count, 200), interval.ms);
   }
 
   async tickers(symbol?: Symbol) {
