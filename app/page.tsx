@@ -17,6 +17,8 @@ import { Activity } from "../components/trading/activity";
 import { MainnetConfirmation, SettingsModal, SignIn } from "../components/trading/controls";
 import { localTime, money, signed } from "../components/trading/format";
 import { MarketChart } from "../components/trading/market-chart";
+import { LiveMarketOverview } from "../components/trading/market-overview";
+import { TradeCriteria } from "../components/trading/trade-criteria";
 import { defaults, nextCandleClose, symbols } from "../lib/trading/types";
 import type { Asset, Dashboard, Symbol } from "../lib/trading/types";
 
@@ -233,6 +235,9 @@ export default function TradingDashboard() {
             {symbols.map((symbol) => <AssetCard key={symbol} symbol={symbol} asset={marketData.find((asset) => asset.symbol === symbol)} />)}
           </section>
         </VStack>
+
+        <LiveMarketOverview />
+        <TradeCriteria />
 
         <section className="trade-overview" aria-label="Market chart and strategy">
           <MarketChart assets={marketData} />

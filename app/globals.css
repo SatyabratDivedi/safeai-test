@@ -830,3 +830,8 @@ html:has([data-astryx-theme="tradepilot"]) { color-scheme: dark; }
   .trade-summary > :last-child { grid-column: 1 / -1; border-inline-start: 0; border-block-start: thin solid var(--color-border); }
   .trade-form-grid:not(.trade-risk-fields) { grid-template-columns: minmax(0, 1fr); }
 }
+
+.trade-market-overview {
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+}
