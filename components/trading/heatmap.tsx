@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { HStack } from "@astryxdesign/core/HStack";
 import type { liquidationMap } from "../../lib/trading/liquidation";
 import type { Symbol } from "../../lib/trading/types";
-import { localTime, money } from "./format";
+import { liquidationEstimate, localTime, money } from "./format";
 
 type Snapshot = Awaited<ReturnType<typeof liquidationMap>>;
 
@@ -50,10 +50,13 @@ export function HeatLegend({ map: { snapshot, peak } }: { map: Heatmap }) {
   return <HStack gap={2} align="center" wrap="wrap" className="chart-info" role="status">
     {snapshot ? <>
       <b>MarginPad estimates · {localTime(snapshot.updatedAt)}</b>
-      {peak ? <>
+      {(["long", "short"] as const).map(side => {
+        const level = snapshot.peaks[side];
+        return level && <small key={side}>Peak {side} · {money(level.price)} (est. ${liquidationEstimate(level.intensity)})</small>;
+      })}
+      {peak ?
         <small title="Band length and color show relative estimated notional at each price in this snapshot">Weak <i className="heat-scale" /> Strong</small>
-        <small>Peak {peak.side.toLowerCase()} · {money(peak.price)}</small>
-      </> : "No clusters in view"}
+      : "No clusters in view"}
     </> : snapshot === null ? "MarginPad heatmap unavailable. Retrying…" : "Loading liquidation estimates…"}
   </HStack>;
 }

@@ -19,7 +19,7 @@ const criteria = [
   },
   {
     indicator: "RSI 14", purpose: "Momentum strength",
-    check: "Regular LONG setups require 50 < RSI < 72. SHORT setups require 28 < RSI < 50.",
+    check: "LONG setups require 50 < RSI < 72. SHORT setups require 28 < RSI < 50.",
   },
   {
     indicator: "MACD", purpose: "Momentum direction",
@@ -46,8 +46,8 @@ const criteria = [
     check: "Gemini sees the current rate and the sum of rates settled over the past 24 hours.",
   },
   {
-    indicator: "Liquidation heatmap", purpose: "Potential SHORT reversal",
-    check: "Did price reach a strong estimated short-liquidation level and close back below it?",
+    indicator: "Liquidation heatmap", purpose: "Optional context",
+    check: "MarginPad estimates where long and short liquidations are concentrated. Neither direction requires a price level to be reached or a heatmap to be available.",
   },
   {
     indicator: "Price action", purpose: "Support and resistance",

@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { analyze, closedCandles, indicators, validateDecision } from "../lib/trading/analysis.ts";
-import { applyLiquidationSetup, findLiquidationSetup, liquidationProfile } from "../lib/trading/liquidation.ts";
+import { liquidationMap } from "../lib/trading/liquidation.ts";
 import { orderPlan } from "../lib/trading/risk.ts";
 import { Bybit, BybitError } from "../lib/trading/bybit.ts";
 import type { Instrument } from "../lib/trading/bybit.ts";
 import { defaults, intervalMs } from "../lib/trading/types.ts";
-import type { Candle, Decision } from "../lib/trading/types.ts";
-import { eligibleClose, eligibleHeatmapStart, HeatmapCaptures } from "../lib/trading/worker.ts";
+import type { Decision } from "../lib/trading/types.ts";
+import { analyzeMarket, eligibleClose, eligibleHeatmapStart, HeatmapCaptures } from "../lib/trading/worker.ts";
 
 const closeAt = 300 * intervalMs;
 const rows = Array.from({ length: 301 }, (_, i) =>
@@ -20,57 +20,11 @@ test("the scheduler waits three seconds and does not process late closes", () =>
   assert.equal(eligibleClose(closeAt + intervalMs + 3_000), closeAt + intervalMs);
 });
 
-test("the worker opens its heatmap capture window 15 seconds before the candle starts", () => {
+test("the worker opens its heatmap capture window 15 seconds before the candle closes", () => {
   assert.equal(eligibleHeatmapStart(closeAt - 15_001), null);
   assert.equal(eligibleHeatmapStart(closeAt - 15_000), closeAt);
   assert.equal(eligibleHeatmapStart(closeAt - 1), closeAt);
   assert.equal(eligibleHeatmapStart(closeAt), null);
-});
-
-test("warmup reports whether the next candle has a usable snapshot without using it early", async (t) => {
-  const heatmaps = new HeatmapCaptures();
-  assert.equal(heatmaps.missingSnapshotStatus(closeAt, "BTCUSDT").status, "Skipped");
-  t.mock.method(Date, "now", () => closeAt - 15_000);
-  t.mock.method(globalThis, "fetch", async (url: URL) => url.searchParams.get("symbol") === "ETH"
-    ? new Response(null, { status: 429 })
-    : Response.json({ updatedAt: Date.now(), clusters: [] }));
-  await heatmaps.capture(closeAt);
-  assert.equal(heatmaps.forClose(closeAt, "BTCUSDT"), undefined);
-  assert.equal(heatmaps.missingSnapshotStatus(closeAt, "BTCUSDT").status, "Warming up");
-  const failed = heatmaps.missingSnapshotStatus(closeAt, "ETHUSDT");
-  assert.equal(failed.status, "Skipped");
-  assert.match(failed.detail, /HTTP 429/);
-});
-
-test("each close uses its own pre-open heatmap even after the next capture", async (t) => {
-  const heatmaps = new HeatmapCaptures();
-  const start = closeAt - intervalMs;
-  let now = start - 15_000;
-  t.mock.method(Date, "now", () => now);
-  t.mock.method(globalThis, "fetch", async (url: URL) => {
-    if (now === closeAt - 15_000 && url.searchParams.get("symbol") === "ETH") {
-      return new Response(null, { status: 429 });
-    }
-    return Response.json({ updatedAt: now, clusters: [] });
-  });
-
-  await heatmaps.capture(start);
-  assert.equal(heatmaps.forClose(start, "BTCUSDT"), undefined);
-  now = closeAt - 15_000;
-  await heatmaps.capture(closeAt);
-  now = closeAt + 3_000;
-  const first = { profile: { updatedAt: start - 15_000, levels: [] } };
-  assert.deepEqual(heatmaps.forClose(closeAt, "BTCUSDT"), first);
-  assert.deepEqual(heatmaps.forClose(closeAt, "ETHUSDT"), first);
-
-  now = closeAt + intervalMs - 15_000;
-  await heatmaps.capture(closeAt + intervalMs);
-  now = closeAt + intervalMs + 3_000;
-  assert.equal(heatmaps.forClose(closeAt, "BTCUSDT"), undefined);
-  assert.deepEqual(heatmaps.forClose(closeAt + intervalMs, "BTCUSDT"),
-    { profile: { updatedAt: closeAt - 15_000, levels: [] } });
-  assert.deepEqual(heatmaps.forClose(closeAt + intervalMs, "ETHUSDT"),
-    { error: "MarginPad heatmap request failed (HTTP 429)." });
 });
 
 test("analysis excludes the active candle and validates continuity before calculating indicators", () => {
@@ -98,7 +52,7 @@ const instrument: Instrument = {
   minPrice: 0.01, maxPrice: 1_000_000, maxLeverage: 100,
 };
 
-test("MarginPad uses the keyless cluster feed and rejects data that was unavailable before candle open", async (t) => {
+test("MarginPad uses the keyless cluster feed and rejects data that was unavailable before candle close", async (t) => {
   const start = closeAt - intervalMs;
   let observedAt = start - 10_000;
   t.mock.method(Date, "now", () => observedAt);
@@ -114,9 +68,10 @@ test("MarginPad uses the keyless cluster feed and rejects data that was unavaila
     assert.equal(options.headers, undefined);
     return Response.json(upstream, { status });
   });
-  const load = () => liquidationProfile("BTCUSDT", start);
-  assert.deepEqual(await load(), { updatedAt: start - 12_000,
-    levels: [{ price: 101, intensity: 5 }, { price: 105, intensity: 80 }] });
+  const load = () => liquidationMap("BTCUSDT", start);
+  assert.deepEqual((await load()).peaks, {
+    long: { price: 103, intensity: 500 }, short: { price: 105, intensity: 80 },
+  });
   upstream = { ...data, updatedAt: start - intervalMs - 1 };
   await assert.rejects(load(), /fresh snapshot/);
   upstream = { ...data, updatedAt: start };
@@ -133,13 +88,13 @@ test("MarginPad uses the keyless cluster feed and rejects data that was unavaila
   await assert.rejects(load(), /HTTP 429/);
 });
 
-test("MarginPad retries a temporary outage only while a pre-open capture is possible", async (t) => {
+test("MarginPad retries a temporary outage only while a pre-close capture is possible", async (t) => {
   let now = closeAt - 15_000;
   t.mock.method(Date, "now", () => now);
   const request = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 503 }));
   request.mock.mockImplementationOnce(async () => Response.json({ updatedAt: now, clusters: [] }), 1);
-  const load = () => liquidationProfile("BTCUSDT", closeAt);
-  assert.deepEqual(await load(), { updatedAt: now, levels: [] });
+  const load = () => liquidationMap("BTCUSDT", closeAt);
+  assert.deepEqual((await load()).peaks, { long: null, short: null });
   assert.equal(request.mock.callCount(), 2);
   now = closeAt - 500;
   await assert.rejects(load(), /HTTP 503/);
@@ -149,35 +104,65 @@ test("MarginPad retries a temporary outage only while a pre-open capture is poss
   assert.equal(request.mock.callCount(), 3);
 });
 
-test("a cluster at 105 triggers a protected short only after a rejection and model confirmation", async (t) => {
-  const profile = { updatedAt: closeAt - intervalMs - 12_000, levels: [
-    { price: 99, intensity: 100 }, { price: 101, intensity: 5 }, { price: 103, intensity: 8 },
-    { price: 105, intensity: 80 }, { price: 109, intensity: 120 },
-  ] };
-  const sweep: Candle = { start: closeAt - intervalMs, open: 100, high: 105.2, low: 99.8, close: 104.5, volume: 20 };
+test("the worker evaluates scalps with distant peaks, missing data or a failed refresh", async t => {
+  const previous = process.env;
+  process.env = { ...previous, GEMINI_API_KEY: "test", GEMINI_MODEL: "example-flash" };
+  t.after(() => { process.env = previous; });
+  const exchange = new Bybit("testnet", { key: "test", secret: "test" });
+  t.mock.method(exchange, "candles", async () => closedCandles(rows, closeAt));
+  t.mock.method(exchange, "tickers", async () => new Map([["BTCUSDT", quote]]));
+  t.mock.method(exchange, "positions", async () => ({ positions: [] }));
+  t.mock.method(exchange, "funding24h", async () => ({ rate: 0, settlements: 3 }));
+  t.mock.method(exchange, "openInterest", async () => ({ value: 100, timestamp: Date.now() }));
+  const heatmaps = new HeatmapCaptures();
+  let now = closeAt - 15_000;
+  t.mock.method(Date, "now", () => now);
+  let reply: Decision = decision;
+  let fail = false;
+  let input: unknown;
+  t.mock.method(globalThis, "fetch", async (url: URL | string, options: RequestInit) => {
+    if (url instanceof URL && url.hostname === "marginpad.io") {
+      if (fail) return new Response(null, { status: 429 });
+      return Response.json({ updatedAt: now, clusters: [
+        { price: 95, side: "long", est_notional: 400 }, { price: 99, side: "long", est_notional: 50 },
+        { price: 106, side: "short", est_notional: 500 },
+      ] });
+    }
+    const body = JSON.parse(String(options.body));
+    input = JSON.parse(body.contents[0].parts[0].text).liquidation_reference;
+    return Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: JSON.stringify(reply) }] } }] });
+  });
+  const run = async (time: number) => {
+    const result = await analyzeMarket(exchange, time, "BTCUSDT", heatmaps);
+    assert.deepEqual(result.decision, reply);
+    assert.deepEqual(result.snapshot.liquidation_reference, input);
+  };
+  await run(closeAt - intervalMs);
+  assert.equal(input, undefined);
+  await heatmaps.capture(closeAt);
+  now = closeAt + 3_000;
+  await run(closeAt);
+  assert.deepEqual(input, { updatedAt: closeAt - 15_000, peaks: {
+    long: { price: 95, intensity: 400 }, short: { price: 106, intensity: 500 },
+  } });
+  reply = { ...decision, action: "SHORT", take_profit: 97, stop_loss: 101, reasoning: "Bearish momentum." };
+  await run(closeAt);
+  reply = { ...decision, action: "HOLD", take_profit: null, stop_loss: null, risk_reward_ratio: null,
+    reasoning: "Volume is below average." };
+  await run(closeAt);
+  fail = true;
+  now = closeAt + intervalMs - 15_000;
+  await heatmaps.capture(closeAt + intervalMs);
+  now = closeAt + intervalMs + 3_000;
+  reply = decision;
+  await run(closeAt + intervalMs);
+  assert.equal(input, undefined);
+});
+
+test("a momentum short retains risk checks and full position protections", async (t) => {
   const current = { ...quote, bid: 104.5, ask: 104.51, last: 104.5, mark: 104.5 };
-  const modelShort = { ...decision, action: "SHORT", reasoning: "The candle shows selling into the upper wick." } as const;
-
-  const waiting = findLiquidationSetup(profile, 100, { ...sweep, close: 100, high: 102 });
-  assert.equal(waiting?.state, "watching");
-  assert.equal(waiting.level, 105);
-  assert.equal(applyLiquidationSetup(modelShort, waiting, quote, 0.8).action, "HOLD");
-  assert.equal(applyLiquidationSetup(decision, waiting, quote, 0.8), decision);
-  const breakout = findLiquidationSetup(profile, 100, { ...sweep, close: 105.1 });
-  assert.equal(breakout?.state, "breakout");
-  assert.equal(applyLiquidationSetup(modelShort, breakout, current, 0.8).action, "HOLD");
-  assert.equal(findLiquidationSetup({ ...profile, levels: profile.levels.map(({ price }) => ({ price, intensity: 5 })) }, 100, sweep), null);
-  assert.equal(findLiquidationSetup({ ...profile, levels: [{ price: 105, intensity: 80 }] }, 100, sweep)?.level, 105);
-
-  const rejected = findLiquidationSetup(profile, 100, sweep);
-  assert.equal(rejected?.state, "rejected");
-  assert.equal(applyLiquidationSetup(modelShort, rejected, { ...current, last: 105 }, 0.8).action, "HOLD");
-  assert.equal(applyLiquidationSetup(decision, rejected, current, 0.8).action, "HOLD");
-  const short = applyLiquidationSetup(modelShort, rejected, current, 0.8);
-  assert.equal(short.action, "SHORT");
-  assert.equal(short.entry_price, 104.5);
-  assert.equal(short.take_profit, 100);
-  assert.ok(Math.abs(short.stop_loss! - 105.4) < 1e-9);
+  const short: Decision = { ...decision, action: "SHORT", entry_price: 104.5,
+    take_profit: 100, stop_loss: 105.4, risk_reward_ratio: 5, reasoning: "Bearish momentum." };
   assert.match(String(orderPlan(short, defaults, current, 0.2, wallet, instrument, 0)), /ATR/);
   assert.match(String(orderPlan({ ...short, confidence: 74 }, defaults, current, 0.8, wallet, instrument, 0)), /Confidence/);
   const plan = orderPlan(short, defaults, current, 0.8, wallet, instrument, 0);
@@ -196,7 +181,7 @@ test("a cluster at 105 triggers a protected short only after a rejection and mod
     return Response.json({ retCode: 0, result: { orderId: "mock-order", orderLinkId: body.orderLinkId } });
   });
   const exchange = new Bybit("testnet", { key: "example-key", secret: "example-key-secret" });
-  assert.equal(await exchange.createOrder("BTCUSDT", "mock-sweep", plan.params), "mock-order");
+  assert.equal(await exchange.createOrder("BTCUSDT", "mock-short", plan.params), "mock-order");
 });
 
 test("strict decisions reject missing protections, wrong symbols and invalid confidence", () => {
