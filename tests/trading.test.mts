@@ -207,26 +207,38 @@ test("Gemini uses the configured key and model and validates structured decision
   const snapshot = { candles: [{ close: 100 }] };
   const hold = { ...decision, action: "HOLD", take_profit: null, stop_loss: null, risk_reward_ratio: null };
   const json = JSON.stringify(hold);
-  let finishReason = "STOP";
+  let finishReason: string | undefined = "STOP";
   let answer = json;
   let status = 200;
+  let customBody: object | null = null;
+  let nextFinishReasons: string[] = [];
   const request = t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
     assert.equal(url, "https://generativelanguage.googleapis.com/v1beta/models/example-flash:generateContent");
     assert.equal(new Headers(options.headers).get("x-goog-api-key"), "example-key");
     const body = JSON.parse(String(options.body));
     assert.deepEqual(JSON.parse(body.contents[0].parts[0].text), { ...snapshot, symbol: "BTCUSDT" });
+    assert.equal(body.generationConfig.maxOutputTokens, undefined);
     assert.equal(body.generationConfig.responseMimeType, "application/json");
     const schema = body.generationConfig.responseJsonSchema;
     assert.equal(schema.additionalProperties, false);
     assert.deepEqual(schema.required, Object.keys(decision));
     assert.deepEqual(schema.properties.stop_loss.type, ["number", "null"]);
-    return Response.json({ candidates: [{ finishReason, content: { parts: [
+    if (customBody) return Response.json(customBody, { status });
+    const reason = nextFinishReasons.shift() ?? finishReason;
+    return Response.json({ candidates: [{ finishReason: reason, content: { parts: [
       { thought: true, text: "Internal thought" }, { text: answer.slice(0, 10) }, { text: answer.slice(10) },
     ] } }] }, { status });
   });
   assert.deepEqual(await analyze("BTCUSDT", snapshot), hold);
+  nextFinishReasons = ["OTHER", "STOP"];
+  assert.deepEqual(await analyze("BTCUSDT", snapshot), hold);
   finishReason = "MAX_TOKENS";
-  await assert.rejects(analyze("BTCUSDT", snapshot), /incomplete or blocked/);
+  await assert.rejects(analyze("BTCUSDT", snapshot), /incomplete or blocked analysis \(MAX_TOKENS\)/);
+  customBody = { promptFeedback: { blockReason: "SAFETY" } };
+  await assert.rejects(analyze("BTCUSDT", snapshot), /incomplete or blocked analysis \(blocked: SAFETY\)/);
+  customBody = { candidates: [{ finishReason: "STOP", content: { parts: [{ thought: true, text: "Only thought" }] } }] };
+  await assert.rejects(analyze("BTCUSDT", snapshot), /incomplete or blocked analysis \(empty output\)/);
+  customBody = null;
   finishReason = "STOP";
   answer = "{";
   await assert.rejects(analyze("BTCUSDT", snapshot), /invalid decision JSON/);
@@ -238,7 +250,7 @@ test("Gemini uses the configured key and model and validates structured decision
   await assert.rejects(analyze("BTCUSDT", snapshot), /GEMINI_API_KEY and GEMINI_MODEL/);
   process.env.GEMINI_MODEL = "https://example.com/model";
   await assert.rejects(analyze("BTCUSDT", snapshot), /Gemini model ID/);
-  assert.equal(request.mock.callCount(), 5);
+  assert.equal(request.mock.callCount(), 11);
 });
 
 test("Bybit reports bound, unrestricted, and unavailable IP permissions for the saved key", async (t) => {

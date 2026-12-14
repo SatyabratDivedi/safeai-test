@@ -83,6 +83,39 @@ type GeminiCandidate = {
   content?: { parts?: { text?: string; thought?: boolean }[] };
 };
 
+type GeminiResponse = {
+  candidates?: GeminiCandidate[];
+  promptFeedback?: { blockReason?: string };
+};
+
+const retryableFinishReasons = new Set(["MAX_TOKENS", "OTHER", "FINISH_REASON_UNSPECIFIED"]);
+const reasonCode = (value: unknown) => typeof value === "string" && /^[A-Z0-9_]+$/.test(value) ? value : null;
+
+function incompleteReason(data: GeminiResponse | null): { message: string; retryable: boolean } | null {
+  const candidate = data?.candidates?.[0];
+  if (!candidate) {
+    const blockReason = reasonCode(data?.promptFeedback?.blockReason);
+    if (blockReason) {
+      return {
+        message: `Gemini returned an incomplete or blocked analysis (blocked: ${blockReason}).`,
+        retryable: blockReason === "OTHER",
+      };
+    }
+    return { message: "Gemini returned an incomplete or blocked analysis (no candidate).", retryable: true };
+  }
+  if (candidate.finishReason !== "STOP") {
+    const finishReason = reasonCode(candidate.finishReason);
+    return {
+      message: `Gemini returned an incomplete or blocked analysis (${finishReason ?? "missing finish reason"}).`,
+      retryable: !finishReason || retryableFinishReasons.has(finishReason),
+    };
+  }
+  if (!Array.isArray(candidate.content?.parts)) {
+    return { message: "Gemini returned an incomplete or blocked analysis (missing content).", retryable: true };
+  }
+  return null;
+}
+
 export async function analyze(symbol: Symbol, snapshot: object): Promise<Decision> {
   const { apiKey, model } = geminiConfig();
   const properties = {
@@ -91,32 +124,45 @@ export async function analyze(symbol: Symbol, snapshot: object): Promise<Decisio
     stop_loss: nullableNumber, risk_reward_ratio: nullableNumber, reasoning: { type: "string" },
   };
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-  const response = await fetch(url, {
-    method: "POST", redirect: "error", signal: AbortSignal.timeout(40_000),
-    headers: { "x-goog-api-key": apiKey, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: prompt }] },
-      contents: [{ role: "user", parts: [{ text: JSON.stringify({ ...snapshot, symbol }) }] }],
-      generationConfig: {
-        maxOutputTokens: 4096,
-        responseMimeType: "application/json",
-        responseJsonSchema: { type: "object", additionalProperties: false, properties, required: Object.keys(properties) },
-      },
-    }),
+  const payload = JSON.stringify({
+    systemInstruction: { parts: [{ text: prompt }] },
+    contents: [{ role: "user", parts: [{ text: JSON.stringify({ ...snapshot, symbol }) }] }],
+    generationConfig: {
+      // Omit maxOutputTokens so thinking models are not truncated before emitting JSON.
+      responseMimeType: "application/json",
+      responseJsonSchema: { type: "object", additionalProperties: false, properties, required: Object.keys(properties) },
+    },
   });
-  if (!response.ok) throw new Error(`Gemini analysis failed (HTTP ${response.status}).`);
-  const data: { candidates?: GeminiCandidate[] } | null = await response.json().catch(() => null);
-  const candidate = data?.candidates?.[0];
-  if (candidate?.finishReason !== "STOP" || !Array.isArray(candidate.content?.parts)) {
-    throw new Error("Gemini returned an incomplete or blocked analysis.");
+  const deadline = Date.now() + 60_000;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const timeout = Math.min(40_000, deadline - Date.now());
+    if (timeout <= 0) break;
+    const response = await fetch(url, {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(timeout),
+      headers: { "x-goog-api-key": apiKey, "Content-Type": "application/json" },
+      body: payload,
+    });
+    if (!response.ok) throw new Error(`Gemini analysis failed (HTTP ${response.status}).`);
+    const data: GeminiResponse | null = await response.json().catch(() => null);
+    const problem = incompleteReason(data);
+    if (problem) {
+      if (attempt === 0 && problem.retryable && deadline - Date.now() > 5_000) continue;
+      throw new Error(problem.message);
+    }
+    const output = data!.candidates![0].content!.parts!
+      .filter((part) => !part?.thought && typeof part?.text === "string")
+      .map((part) => part.text).join("");
+    if (!output.trim()) {
+      if (attempt === 0 && deadline - Date.now() > 5_000) continue;
+      throw new Error("Gemini returned an incomplete or blocked analysis (empty output).");
+    }
+    let value: unknown;
+    try {
+      value = JSON.parse(output);
+    } catch {
+      throw new Error("Gemini returned invalid decision JSON.");
+    }
+    return validateDecision(value, symbol);
   }
-  const output = candidate.content.parts.filter((part) => !part?.thought && typeof part?.text === "string")
-    .map((part) => part.text).join("");
-  let value: unknown;
-  try {
-    value = JSON.parse(output);
-  } catch {
-    throw new Error("Gemini returned invalid decision JSON.");
-  }
-  return validateDecision(value, symbol);
+  throw new Error("Gemini returned an incomplete or blocked analysis.");
 }
