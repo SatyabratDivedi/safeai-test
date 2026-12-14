@@ -482,3 +482,142 @@ html:has([data-astryx-theme="tradepilot"]) { color-scheme: dark; }
 @container (min-width: 45rem) {
   .position-details { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 }
+
+/* Public backtest */
+.bt-stats, .bt-calendar, .bt-days, .bt-months {
+  display: grid;
+  gap: var(--spacing-4);
+}
+.bt-stats { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.bt-stats strong { font-size: clamp(1.1rem, 2.2vw, 1.7rem); letter-spacing: -.04em; }
+.bt-curve { position: relative; height: 15rem; margin: var(--spacing-2) 0 var(--spacing-2) 5rem; }
+.bt-curve svg { width: 100%; height: 100%; color: var(--color-accent); cursor: crosshair; }
+.bt-curve small { white-space: nowrap; position: absolute; right: 101%; transform: translateY(-50%); color: var(--color-text-secondary); font-size: .75rem; }
+.bt-calendar { grid-template-columns: minmax(18rem, 1fr) minmax(0, 2.4fr); align-items: start; }
+.bt-months, .bt-days { gap: var(--spacing-1); flex: 1; }
+.bt-days { grid-template-columns: repeat(7, minmax(0, 1fr)); grid-template-rows: auto; text-align: center; }
+.bt-days > small { color: var(--color-text-secondary); align-self: center; }
+.bt-months > button, .bt-days > button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  background: transparent;
+  padding: var(--spacing-2);
+  border: thin solid transparent;
+  border-radius: var(--radius-element);
+  font-size: .84rem;
+}
+.bt-days > button {
+  flex-direction: column;
+  gap: var(--spacing-0-5, .15rem);
+  min-height: 4.8rem;
+  background: var(--color-background-muted);
+  padding-inline: var(--spacing-1);
+}
+.bt-days > button .bt-day-count {
+  font-size: .67rem;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+  line-height: 1.2;
+}
+.bt-days > button:is(.trade-positive, .trade-negative) { background: color-mix(in srgb, currentColor 10%, transparent); }
+.bt-months > button[aria-pressed="true"] { background: var(--color-background-muted); }
+.bt-months > button:hover, .bt-months > button[aria-pressed="true"],
+.bt-days > button:hover, .bt-days > button[aria-pressed="true"] { border-color: var(--color-accent); }
+.bt-months > button:focus-visible, .bt-days > button:focus-visible {
+  outline: .125rem solid var(--focus-outline-color);
+  outline-offset: .125rem;
+}
+
+.bt-hover-card {
+  width: min(24.5rem, calc(100vw - var(--spacing-6)));
+  max-block-size: min(26rem, calc(100dvh - var(--spacing-8)));
+  overflow-y: auto;
+  border: thin solid var(--color-border-control);
+  text-align: start;
+  font-variant-numeric: tabular-nums;
+}
+.bt-hover-header {
+  padding-block-end: var(--spacing-2);
+  border-block-end: thin solid var(--color-border);
+}
+.bt-hover-date { font-size: .92rem; letter-spacing: -.02em; }
+.bt-hover-pnl { font-size: .95rem; letter-spacing: -.02em; white-space: nowrap; }
+
+.bt-day-details {
+  padding-block-start: var(--spacing-4);
+  border-block-start: thin solid var(--color-border);
+}
+.bt-selected-date { color: var(--color-text-primary); }
+
+.bt-trade-list {
+  display: grid;
+  gap: var(--spacing-2);
+}
+.bt-trade-list-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  gap: var(--spacing-3);
+}
+.bt-trade-card {
+  background: var(--color-background-body);
+  border: thin solid var(--color-border);
+  border-radius: var(--radius-element);
+  padding: var(--spacing-3);
+  font-variant-numeric: tabular-nums;
+}
+.bt-asset-dot {
+  display: inline-block;
+  width: .5rem;
+  height: .5rem;
+  border-radius: 50%;
+  flex: none;
+}
+.bt-asset-btc { background: var(--asset-btc); }
+.bt-asset-eth { background: var(--asset-eth); }
+.bt-asset-sol { background: var(--asset-sol); }
+.bt-trade-symbol { font-size: .88rem; letter-spacing: -.02em; }
+.bt-trade-pill {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  border-color: transparent;
+}
+.bt-trade-pnl { font-size: .9rem; letter-spacing: -.02em; white-space: nowrap; }
+.bt-trade-prices, .bt-trade-times {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--spacing-2) var(--spacing-3);
+  margin: 0;
+}
+.bt-trade-prices dt, .bt-trade-times dt {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-1);
+  font-size: .72rem;
+  color: var(--color-text-secondary);
+}
+.bt-trade-prices dd, .bt-trade-times dd {
+  margin: 0;
+  font-size: .82rem;
+  font-weight: 560;
+}
+.bt-trade-times {
+  padding-block-start: var(--spacing-2);
+  border-block-start: thin solid var(--color-border);
+}
+.bt-trade-duration { color: var(--color-text-secondary); font-weight: 450; }
+
+@media (max-width: 57rem) {
+  .bt-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .bt-calendar { grid-template-columns: minmax(0, 1fr); }
+  .bt-months { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .bt-months > button { flex-direction: column; gap: var(--spacing-1); padding-inline: 0; }
+}
+@media (max-width: 43rem) {
+  .bt-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bt-calendar .trade-chart-card { padding-inline: var(--spacing-2); }
+  .bt-months > button { font-size: .73rem; }
+  .bt-days > button { font-size: clamp(.55rem, 2.6vw, .8rem); min-height: 3.3rem; padding-inline: 0; }
+  .bt-days > button .bt-day-count { display: none; }
+  .bt-curve { height: 11rem; margin-left: 4rem; }
+  .bt-curve small { font-size: .65rem; }
+}

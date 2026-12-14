@@ -139,12 +139,12 @@ export default function TradingDashboard() {
         } />
       } centerContent={<Navigation />} endContent={
         <HStack gap={2} align="center">
-          <Text className={`trade-venue ${settings.environment === "mainnet" ? "trade-warning" : ""}`}>
-            {data?.authenticated ? <><i className="trade-dot" aria-hidden />{settings.environment === "mainnet" ? "Mainnet" : "Testnet"}</> :
-              <><i className="trade-dot public-dot" aria-hidden />Public view</>}
-          </Text>
+          <Button label="View trade" href="/backtest" icon={<ChartNoAxesCombined size={16} />} />
           {data?.authenticated ? (
             <>
+              <Text className={`trade-venue ${settings.environment === "mainnet" ? "trade-warning" : ""}`}>
+                <i className="trade-dot" aria-hidden />{settings.environment === "mainnet" ? "Mainnet" : "Testnet"}
+              </Text>
               <Button label="Trading settings" variant="ghost" icon={<Settings2 size={17} />} isIconOnly
                 onClick={() => setModal("settings")} isDisabled={running || Boolean(data.error)} />
               <Button label="Sign out" variant="ghost" icon={<LogOut size={17} />} isIconOnly

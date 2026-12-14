@@ -141,7 +141,7 @@ export class Bybit {
     if (!Number.isFinite(time) || time < closeAt + settlementMs || result.symbol !== symbol || !Array.isArray(result.list)) {
       throw new Error("Waiting for Bybit to settle the requested candle.");
     }
-    return closedCandles(result.list, closeAt, Math.min(count, 200), interval.ms);
+    return closedCandles(result.list, closeAt, count > historySize ? count : Math.min(count, 200), interval.ms);
   }
 
   async tickers(symbol?: Symbol) {

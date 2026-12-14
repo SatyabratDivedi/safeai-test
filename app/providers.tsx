@@ -7,7 +7,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { tradepilotTheme } from "../themes/tradepilot.js";
 
 function DashboardLink({ href, ...props }: ComponentProps<typeof Link>) {
-  return <Link {...props} href={href} scroll={typeof href === "string" && href.startsWith("#")} />;
+  return <Link {...props} href={href} scroll={typeof href === "string" ? !href.startsWith("/?") : true} />;
 }
 
 export function Providers({ children }: { children: ReactNode }) {
