@@ -122,7 +122,6 @@ html:has([data-astryx-theme="tradepilot"]) { color-scheme: dark; }
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--spacing-3);
 }
-.trade-risk-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .trade-form-grid label { font-size: .82rem; display: grid; gap: var(--spacing-1); }
 .trade-form-grid :is(input, select) {
   min-inline-size: 0;
@@ -298,6 +297,52 @@ html:has([data-astryx-theme="tradepilot"]) { color-scheme: dark; }
 .trade-position { color: var(--color-text-secondary); }
 .feed { padding-top: var(--spacing-4); border-block-start: thin solid var(--color-border); font-size: .8rem; }
 .feed small { margin-inline-start: auto; }
+.trade-view-setup-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-1);
+  margin-block-start: var(--spacing-1);
+  padding: .15rem .45rem;
+  font-size: .75rem;
+  font-weight: 550;
+  border-radius: var(--radius-element);
+  border: thin solid var(--color-border);
+  background: var(--color-background-muted);
+  color: var(--color-accent);
+  cursor: pointer;
+}
+.trade-view-setup-btn:hover {
+  background: color-mix(in srgb, var(--color-accent) 15%, var(--color-background-muted));
+  border-color: var(--color-accent);
+}
+
+.trade-setup-card {
+  border: thin solid var(--color-border);
+  border-radius: var(--radius-container);
+  background: var(--color-background-surface);
+  box-shadow: 0 4px 16px -2px color-mix(in srgb, var(--color-shadow) 80%, transparent);
+}
+.trade-setup-item {
+  padding: var(--spacing-3) var(--spacing-4);
+  border-radius: var(--radius-element);
+  background: var(--color-background-body);
+  border: thin solid color-mix(in srgb, var(--color-border) 60%, transparent);
+  font-size: .88rem;
+  line-height: 1.45;
+}
+.trade-setup-score {
+  background: color-mix(in srgb, var(--market-warning) 8%, var(--color-background-body));
+  border-color: color-mix(in srgb, var(--market-warning) 26%, var(--color-border));
+}
+.trade-setup-item-target {
+  background: color-mix(in srgb, var(--market-up) 6%, var(--color-background-body));
+  border-color: color-mix(in srgb, var(--market-up) 22%, var(--color-border));
+}
+.trade-setup-item-liquidity {
+  background: color-mix(in srgb, var(--market-warning) 7%, var(--color-background-body));
+  border-color: color-mix(in srgb, var(--market-warning) 34%, var(--color-border));
+}
+
 #strategy { align-items: start; }
 .trade-strategy > * { width: 100%; }
 
@@ -336,7 +381,7 @@ html:has([data-astryx-theme="tradepilot"]) { color-scheme: dark; }
   .trade-summary > :nth-child(3):not(svg) { grid-column: 1 / -1; border-inline-start: 0; border-block-start: thin solid var(--color-border); }
   .status-art { width: 56%; top: auto; height: 50%; opacity: 1; }
   .trade-summary-label, .trade-summary > * > :last-child { font-size: .76rem; }
-  .trade-form-grid:not(.trade-risk-fields) { grid-template-columns: minmax(0, 1fr); }
+  .trade-form-grid { grid-template-columns: minmax(0, 1fr); }
   .chart-controls { width: 100%; justify-content: space-between; }
   .chart-controls button { min-height: 2rem; }
   .plot, .trade-chart-empty { height: 21rem; }
@@ -396,4 +441,44 @@ html:has([data-astryx-theme="tradepilot"]) { color-scheme: dark; }
 @media (max-width: 22rem) {
   .trade-summary-value { font-size: 1.13rem; }
   .trade-summary .trade-dot { display: none; }
+}
+
+.open-positions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: var(--spacing-4);
+}
+.position-card { container-type: inline-size; min-width: 0; }
+.position-card .trade-pill { align-self: center; }
+.position-card strong.trade-pill {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  border-color: transparent;
+}
+.position-status { margin-inline-start: auto; font-size: .8rem; }
+.position-status i { margin-inline-end: var(--spacing-2); }
+.position-card dl { margin: 0; }
+.position-returns, .position-details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 var(--spacing-3);
+}
+.position-card dt {
+  color: var(--color-text-secondary);
+  font-size: .81rem;
+  text-decoration: underline dotted var(--color-border-control);
+  text-underline-offset: .25em;
+}
+.position-card dd {
+  margin: var(--spacing-2) 0 0;
+  font-size: 1.06rem;
+  letter-spacing: -.02em;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.position-returns dt { grid-row: 1; }
+.position-returns :nth-last-child(-n+2) { text-align: end; }
+.position-returns dd { font-size: clamp(1.18rem, 7cqi, 1.65rem); }
+.position-details { row-gap: var(--spacing-4); }
+@container (min-width: 45rem) {
+  .position-details { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 }

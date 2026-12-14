@@ -21,6 +21,8 @@ export type Ticker = {
 };
 export type Position = {
   side: "Long" | "Short"; size: number; entry: number; unrealizedPnl: number;
+  leverage?: number | null; markPrice?: number | null; liquidationPrice?: number | null;
+  breakEvenPrice?: number | null; initialMargin?: number | null; maintenanceMargin?: number | null;
   takeProfit: number | null; stopLoss: number | null;
 };
 export type Balance = { equity: number; wallet: number; available: number | null };
@@ -43,8 +45,10 @@ export type Dashboard = {
   workerAt: number | null; snapshot: DashboardSnapshot | null; currentSignals: Signal[]; decisions: Evaluation[]; pnl: ClosedPnl[];
 };
 
+export const marginPercent = 10;
+export const maxLossPercent = 25;
 export const defaults: Settings = {
-  environment: "testnet", leverage: 3, riskPercent: 1, minConfidence: 75, orderType: "Limit",
+  environment: "testnet", leverage: 10, riskPercent: marginPercent * maxLossPercent / 100, minConfidence: 75, orderType: "Limit",
 };
 
 export function nextCandleClose(now: number) {

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { analyze, closedCandles, indicators, validateDecision } from "../lib/trading/analysis.ts";
+import { createTradeSetup } from "../lib/trading/setup.ts";
 import { liquidationMap } from "../lib/trading/liquidation.ts";
-import { orderPlan } from "../lib/trading/risk.ts";
+import { orderPlan, validSettings } from "../lib/trading/risk.ts";
 import { Bybit, BybitError } from "../lib/trading/bybit.ts";
 import type { Instrument } from "../lib/trading/bybit.ts";
 import { defaults, intervalMs } from "../lib/trading/types.ts";
@@ -270,7 +271,8 @@ test("Bybit follows position cursors and reads flat and open positions for the r
   const flat = { symbol: "ETHUSDT", positionIdx: 0, autoAddMargin: 0, size: "0", side: "",
     avgPrice: "0", unrealisedPnl: "0", takeProfit: "", stopLoss: "" };
   const short = { ...flat, positionIdx: 2, autoAddMargin: 1, size: "0.5", side: "Sell", avgPrice: "2500",
-    unrealisedPnl: "-1.25", takeProfit: "2400", stopLoss: "" };
+    unrealisedPnl: "-1.25", takeProfit: "2400", stopLoss: "", leverage: "10", positionIM: "125",
+    positionMM: "6.25", markPrice: "2502.5", breakEvenPrice: "2497.5", liqPrice: "2735" };
   const cursor = "ETHUSDT,next+page";
   let first = { list: [flat], nextPageCursor: cursor };
   let second: typeof first = { list: [], nextPageCursor: "" };
@@ -292,7 +294,9 @@ test("Bybit follows position cursors and reads flat and open positions for the r
   first = { list: [{ ...flat, positionIdx: 1 }], nextPageCursor: cursor };
   second = { list: [short], nextPageCursor: "" };
   assert.deepEqual(await exchange.positions("ETHUSDT"), {
-    positions: [{ side: "Short", size: 0.5, entry: 2500, unrealizedPnl: -1.25, takeProfit: 2400, stopLoss: null }],
+    positions: [{ side: "Short", size: 0.5, entry: 2500, unrealizedPnl: -1.25, takeProfit: 2400, stopLoss: null,
+      leverage: 10, initialMargin: 125, maintenanceMargin: 6.25, markPrice: 2502.5,
+      breakEvenPrice: 2497.5, liquidationPrice: 2735 }],
     oneWay: false, autoAddMargin: true,
   });
   assert.deepEqual(cursors, [null, cursor, null, cursor]);
@@ -323,12 +327,31 @@ test("limit orders are sized below the wallet risk cap and only use available is
   assert.equal(plan.params.timeInForce, "IOC");
   assert.equal(plan.params.takeProfit, "103.00");
   assert.equal(plan.params.stopLoss, "99.00");
-  assert.ok(plan.estimatedRisk > 0 && plan.estimatedRisk <= 10);
+  assert.equal(defaults.leverage, 10);
+  assert.equal(defaults.riskPercent, 2.5);
+  assert.equal(validSettings({ ...defaults, leverage: 5 }), false);
+  assert.equal(validSettings({ ...defaults, riskPercent: 3 }), false);
+  const margin = Number(plan.params.qty) * Number(plan.params.price) / defaults.leverage;
+  assert.equal(margin, 100);
+  assert.ok(plan.estimatedRisk > 0 && plan.estimatedRisk <= margin * 0.25);
+  assert.ok(plan.reservedMargin > margin); // fees
+  const lowerEquity = orderPlan(decision, defaults, quote, 1, { ...wallet, equity: 500 }, instrument, 0);
+  if (typeof lowerEquity === "string") assert.fail(lowerEquity);
+  assert.equal(lowerEquity.params.qty, "5.000");
+  assert.match(String(orderPlan(decision, defaults, quote, 1, wallet, { ...instrument, maxLeverage: 9 }, 0)), /maximum/);
   assert.ok(plan.rewardRisk >= 1.5);
   const restricted = orderPlan(decision, defaults, quote, 1, { ...wallet, available: 50 }, instrument, 48);
   if (typeof restricted === "string") assert.fail(restricted);
   assert.ok(restricted.reservedMargin <= 2);
   assert.match(String(orderPlan(decision, defaults, quote, 1, wallet, instrument, 1_000)), /No usable/);
+});
+
+test("both sides reject a stop above the margin loss cap after fees and slippage", () => {
+  const long = { ...decision, stop_loss: 97.7, take_profit: 105 };
+  const short = { ...decision, action: "SHORT" as const, stop_loss: 102.3, take_profit: 95 };
+  for (const proposal of [long, short]) {
+    assert.match(String(orderPlan(proposal, defaults, quote, 2, wallet, instrument, 0)), /25% of trade margin/);
+  }
 });
 
 test("fresh market sizing enforces the short bracket, ATR stop and recalculated reward-to-risk", () => {
@@ -339,10 +362,56 @@ test("fresh market sizing enforces the short bracket, ATR stop and recalculated 
   assert.equal(plan.params.side, "Sell");
   assert.equal(plan.params.timeInForce, undefined);
   assert.ok(plan.sizingEntry < quote.bid);
-  assert.ok(plan.estimatedRisk <= 10);
+  const margin = Number(plan.params.qty) * plan.sizingEntry / defaults.leverage;
+  assert.ok(margin <= 100 && margin > 99);
+  assert.ok(plan.estimatedRisk <= margin * 0.25);
   assert.match(String(orderPlan(short, settings, quote, 0.1, wallet, instrument, 0)), /ATR/);
   assert.match(String(orderPlan({ ...short, take_profit: 99.2, risk_reward_ratio: 9 },
     settings, quote, 1, wallet, instrument, 0)), /reward-to-risk/);
   assert.match(String(orderPlan({ ...short, confidence: 74 }, settings, quote, 1, wallet, instrument, 0)), /Confidence/);
   assert.match(String(orderPlan({ ...short, stop_loss: 99 }, settings, quote, 1, wallet, instrument, 0)), /bracket/);
+});
+
+test("trade setup generates trade score, position, stop loss, and TP targets including liquidity pool", () => {
+  const shortDecision: Decision = {
+    symbol: "BTCUSDT", action: "SHORT", confidence: 85, entry_price: 47300,
+    take_profit: 46900, stop_loss: 48050, risk_reward_ratio: 1.8,
+    reasoning: "Rejection at resistance flip zone.",
+  };
+  const setup = createTradeSetup(shortDecision, {
+    orderType: "Limit",
+    liquidation_reference: {
+      peaks: {
+        long: { price: 45650, intensity: 500000 },
+        short: null,
+      },
+    },
+  });
+  assert.ok(setup);
+  assert.equal(setup.title, "🔻 Bitcoin Short Trade Setup");
+  assert.equal(setup.score, 8.5);
+  assert.equal(setup.scoreRating, "good to trade.");
+  assert.equal(setup.scoreText, "Trade score: 8.5 / 10, good to trade.");
+  assert.equal(setup.entry, 47300);
+  assert.equal(setup.entryType, "limit order");
+  assert.match(setup.entryZone, /flip zone/);
+  assert.equal(setup.stopLoss, 48050);
+  assert.equal(setup.targets.length, 4);
+  assert.equal(setup.targets[0].level, "TP1");
+  assert.equal(setup.targets[0].price, 46900);
+  assert.match(setup.targets[0].description, /Move your SL to entry/);
+  assert.equal(setup.targets[1].level, "TP2");
+  assert.equal(setup.targets[2].level, "TP3");
+  assert.equal(setup.targets[3].level, "TP4");
+  assert.equal(setup.targets[3].isLiquidityPool, true);
+  assert.equal(setup.targets[3].price, 45650);
+  assert.match(setup.targets[3].description, /liquidity pool/i);
+  assert.match(setup.rawText, /🔻 Bitcoin Short Trade Setup/);
+  assert.match(setup.rawText, /⭐ Trade score: 8.5 \/ 10, good to trade\./);
+  assert.match(setup.rawText, /🎯 Entry: 47,300 \(limit order\)/);
+  assert.match(setup.rawText, /❌ Stop loss: 48,050\./);
+  assert.match(setup.rawText, /✅ TP1: 46,900\./);
+  assert.match(setup.rawText, /🏁 TP4: 45,650\./);
+
+  assert.equal(createTradeSetup({ ...shortDecision, action: "HOLD" }), null);
 });

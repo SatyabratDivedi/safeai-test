@@ -10,6 +10,7 @@ import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { VStack } from "@astryxdesign/core/VStack";
 import { X } from "lucide-react";
+import { defaults, marginPercent, maxLossPercent } from "../../lib/trading/types";
 import type { Environment, KeyIpPermissions, OrderType, Settings } from "../../lib/trading/types";
 
 function Modal({ title, children, close, busy }: { title: string; children: ReactNode; close: () => void; busy: boolean }) {
@@ -167,14 +168,12 @@ export function SettingsModal({ settings, connected, command, close }: {
   const [orderType, setOrderType] = useState(settings.orderType);
   const [key, setKey] = useState("");
   const [secret, setSecret] = useState("");
-  const [leverage, setLeverage] = useState(String(settings.leverage));
-  const [riskPercent, setRisk] = useState(String(settings.riskPercent));
   const [minConfidence, setConfidence] = useState(String(settings.minConfidence));
   const { busy, error, submit } = useSubmit(command, close);
   return (
     <Modal title="Trading settings" close={close} busy={busy}>
       <form onSubmit={(event) => void submit(event, { action: "settings", key, secret, settings: {
-        environment, orderType, leverage: Number(leverage), riskPercent: Number(riskPercent), minConfidence: Number(minConfidence),
+        environment, orderType, leverage: defaults.leverage, riskPercent: defaults.riskPercent, minConfidence: Number(minConfidence),
       } })}>
         <VStack gap={4}>
           <section className="trade-form-grid">
@@ -197,14 +196,11 @@ export function SettingsModal({ settings, connected, command, close }: {
           <TextInput label="Bybit API key" type="password" value={key} onChange={setKey} autoComplete="off" />
           <TextInput label="Bybit API secret" type="password" value={secret} onChange={setSecret} autoComplete="new-password" />
           <ApiKeyPermissions key={environment} environment={environment} connected={connected[environment]} />
-          <section className="trade-form-grid trade-risk-fields">
-            <label>Leverage
-              <input type="number" value={leverage} onChange={(event) => setLeverage(event.target.value)} min={1} max={5} required />
-            </label>
-            <label>Wallet risk %
-              <input type="number" value={riskPercent} onChange={(event) => setRisk(event.target.value)}
-                min={0.1} max={2} step="any" required />
-            </label>
+          <Text type="supporting" color="secondary">
+            Each trade uses up to {marginPercent}% of balance at {defaults.leverage}× isolated leverage.
+            Planned loss is capped at {maxLossPercent}% of trade margin. Slippage can increase losses.
+          </Text>
+          <section className="trade-form-grid">
             <label>Confidence %
               <input type="number" value={minConfidence} onChange={(event) => setConfidence(event.target.value)}
                 min={75} max={100} required />

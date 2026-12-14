@@ -16,11 +16,12 @@ import {
 import { Activity } from "../components/trading/activity";
 import { MainnetConfirmation, SettingsModal, SignIn } from "../components/trading/controls";
 import { localTime, money } from "../components/trading/format";
+import { OpenPositions } from "../components/trading/positions";
 import { MarketChart } from "../components/trading/market-chart";
 import { Countdown, StatusArt } from "../components/trading/status-art";
 import { LiveMarketOverview, useMarketOverview } from "../components/trading/market-overview";
 import { TradeCriteria } from "../components/trading/trade-criteria";
-import { defaults, nextCandleClose } from "../lib/trading/types";
+import { defaults, marginPercent, maxLossPercent, nextCandleClose } from "../lib/trading/types";
 import type { Dashboard } from "../lib/trading/types";
 
 const navigation = [
@@ -196,7 +197,16 @@ export default function TradingDashboard() {
           <StatusArt />
         </section>
 
-        <MarketChart signals={data?.currentSignals} assets={marketData} overview={overview} environment={settings.environment} />
+        {data?.authenticated && snapshot &&
+          <OpenPositions snapshot={snapshot} live={live && !stale && !networkError} />}
+
+        <MarketChart
+          signals={data?.currentSignals}
+          assets={marketData}
+          overview={overview}
+          environment={settings.environment}
+          onTakeTradeAction={data?.authenticated ? async (sym) => { await run({ action: "take-trade", symbol: sym }); } : undefined}
+        />
 
         <Activity key={settings.environment} currentSignals={data?.currentSignals ?? []}
           decisions={data?.decisions ?? []} pnl={data?.pnl ?? []} running={running} />
@@ -212,7 +222,8 @@ export default function TradingDashboard() {
               <dl className="trade-settings-list">
                 <dt>Entry order</dt><dd>{settings.orderType === "Limit" ? "Limit · IOC" : "Market"}</dd>
                 <dt>Isolated leverage</dt><dd>{settings.leverage}×</dd>
-                <dt>Wallet risk per trade</dt><dd>{settings.riskPercent}%</dd>
+                <dt>Margin per trade</dt><dd>{marginPercent}% of balance</dd>
+                <dt>Loss limit per trade</dt><dd>{maxLossPercent}% of margin</dd>
                 <dt>Minimum AI confidence</dt><dd>{settings.minConfidence}%</dd>
                 <dt>Minimum reward-to-risk</dt><dd>1.5 : 1</dd>
               </dl>

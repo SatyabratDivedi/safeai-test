@@ -8,6 +8,7 @@ import { VStack } from "@astryxdesign/core/VStack";
 import { ListFilter, ScanLine } from "lucide-react";
 import type { ClosedPnl, Evaluation, Signal } from "../../lib/trading/types";
 import { localDateTime, money, signed } from "./format";
+import { TradeSetupCard } from "./trade-setup-card";
 
 const tabs = { current: "Current signals", fills: "Filled entries", pnl: "Closed PnL" } as const;
 type Tab = keyof typeof tabs;
@@ -17,6 +18,7 @@ export function Activity({ currentSignals, decisions, pnl, running }: {
 }) {
   const [tab, setTab] = useState<Tab>("current");
   const [signal, setSignal] = useState("all");
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const filledEntries = signal === "all" ? decisions : decisions.filter((row) => row.decision?.action === signal);
   const visible = tab === "current" ? currentSignals : filledEntries;
   const emptyMessage = {
@@ -51,21 +53,45 @@ export function Activity({ currentSignals, decisions, pnl, running }: {
             <table className="trade-table">
               <thead><tr>{["Candle close", "Market", "Signal", "Confidence", "Entry", "Take profit", "Stop loss", "Reasoning / status"]
                 .map((label) => <th key={label} scope="col">{label}</th>)}</tr></thead>
-              <tbody>{visible.map((row) => {
+              <tbody>{visible.flatMap((row) => {
                 const d = row.decision;
-                return <tr key={row.candleClose + row.symbol}>
-                  <td><time dateTime={row.candleClose}>{localDateTime(row.candleClose)}</time></td>
-                  <th scope="row">{row.symbol}</th>
-                  <td><Text className={`trade-pill ${d?.action === "LONG" ? "trade-positive" : d?.action === "SHORT" ? "trade-negative" : ""}`}>
-                    {d?.action ?? (row.status === "Processing" ? "Processing…" : "—")}</Text></td>
-                  <td>{d ? `${d.confidence}%` : "—"}</td>
-                  <td>{money(d?.entry_price)}</td><td>{money(d?.take_profit)}</td><td>{money(d?.stop_loss)}</td>
-                  <td className="trade-reason">
-                    {d?.reasoning && <p>{d.reasoning}</p>}
-                    {row.status !== "Processing" &&
-                      <small>{row.status}{row.detail && row.status !== "Hold" ? ` · ${row.detail}` : ""}</small>}
-                  </td>
-                </tr>;
+                const key = row.candleClose + row.symbol;
+                const isExpanded = expandedKey === key;
+                const rows = [
+                  <tr key={key}>
+                    <td><time dateTime={row.candleClose}>{localDateTime(row.candleClose)}</time></td>
+                    <th scope="row">{row.symbol}</th>
+                    <td><Text className={`trade-pill ${d?.action === "LONG" ? "trade-positive" : d?.action === "SHORT" ? "trade-negative" : ""}`}>
+                      {d?.action ?? (row.status === "Processing" ? "Processing…" : "—")}</Text></td>
+                    <td>{d ? `${d.confidence}%` : "—"}</td>
+                    <td>{money(d?.entry_price)}</td><td>{money(d?.take_profit)}</td><td>{money(d?.stop_loss)}</td>
+                    <td className="trade-reason">
+                      {d?.reasoning && <p>{d.reasoning}</p>}
+                      {row.status !== "Processing" &&
+                        <small>{row.status}{row.detail && row.status !== "Hold" ? ` · ${row.detail}` : ""}</small>}
+                      {d && d.action !== "HOLD" && (
+                        <button
+                          type="button"
+                          className="trade-view-setup-btn"
+                          aria-expanded={isExpanded}
+                          onClick={() => setExpandedKey(isExpanded ? null : key)}
+                        >
+                          {isExpanded ? "Hide setup card" : "View setup card"}
+                        </button>
+                      )}
+                    </td>
+                  </tr>,
+                ];
+                if (isExpanded && d) {
+                  rows.push(
+                    <tr key={`${key}-setup`}>
+                      <td colSpan={8} style={{ padding: "var(--spacing-3)", background: "var(--color-background-body)" }}>
+                        <TradeSetupCard decision={d} symbol={row.symbol} />
+                      </td>
+                    </tr>
+                  );
+                }
+                return rows;
               })}</tbody>
             </table>
           ) : (

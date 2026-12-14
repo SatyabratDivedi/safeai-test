@@ -6,6 +6,7 @@ import { Bybit, BybitError, terminalOrders } from "./bybit.ts";
 import { tradingDatabase } from "./database.ts";
 import { liquidationMap } from "./liquidation.ts";
 import { orderPlan } from "./risk.ts";
+import type { SetupContext } from "./setup.ts";
 import {
   accounts, bot, claimCycle, heartbeat, pendingOrders, pnlCursor, recordSignal, saveFilledEvaluation,
   savePnl, savePnlCursor, saveSnapshot, stageOrder, transaction, unseal, updateOrder,
@@ -169,7 +170,11 @@ async function execute(db: Database, exchange: Bybit, cycle: Cycle, config: Bot,
   }
   const quote = allTickers.get(symbol);
   if (!quote) return skip("Bybit ticker is missing.");
-  const plan = orderPlan(decision, config, quote, atr, balance, instrument, reserved);
+  const plan = orderPlan(decision, config, quote, atr, balance, instrument, reserved, {
+    candles: Array.isArray(snapshot.candles) ? snapshot.candles as Candle[] : undefined,
+    liquidation_reference: snapshot.liquidation_reference as SetupContext["liquidation_reference"],
+    orderType: config.orderType,
+  });
   if (typeof plan === "string") return skip(plan);
 
   const active = await bot(db);

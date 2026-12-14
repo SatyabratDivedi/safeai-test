@@ -12,6 +12,8 @@ type Listed<T> = { list: T[]; nextPageCursor?: string };
 export type Instrument = { tickSize: string; qtyStep: string; minQty: number; maxQty: number;
   maxMarketQty: number; minNotional: number; minPrice: number; maxPrice: number; maxLeverage: number };
 type PositionRow = { symbol: Symbol; positionIdx: number; side: string; size: string; avgPrice: string;
+  leverage?: string; markPrice?: string; liqPrice?: string; breakEvenPrice?: string;
+  positionIM?: string; positionMM?: string;
   unrealisedPnl: string; takeProfit: string; stopLoss: string; autoAddMargin: number };
 type Order = { symbol: Symbol; orderId: string; orderLinkId: string; orderStatus: string;
   cumExecQty: string; avgPrice: string; reduceOnly: boolean; closeOnTrigger: boolean };
@@ -48,7 +50,7 @@ function price(value: unknown) {
   return n;
 }
 
-function optionalPrice(value: string) {
+function optionalPrice(value?: string) {
   return value && Number(value) !== 0 ? price(value) : null;
 }
 
@@ -196,6 +198,9 @@ export class Bybit {
       if (row.side !== "Buy" && row.side !== "Sell") throw new Error("Bybit returned an unknown position side.");
       return { side: row.side === "Buy" ? "Long" : "Short", size: price(row.size), entry: price(row.avgPrice),
         unrealizedPnl: number(row.unrealisedPnl), takeProfit: optionalPrice(row.takeProfit),
+        leverage: optionalPrice(row.leverage), markPrice: optionalPrice(row.markPrice),
+        liquidationPrice: optionalPrice(row.liqPrice), breakEvenPrice: optionalPrice(row.breakEvenPrice),
+        initialMargin: optionalPrice(row.positionIM), maintenanceMargin: optionalPrice(row.positionMM),
         stopLoss: optionalPrice(row.stopLoss) };
     });
     return { positions, oneWay: rows.length > 0 && rows.every((row) => row.positionIdx === 0),

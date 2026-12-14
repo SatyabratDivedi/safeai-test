@@ -1,10 +1,13 @@
 import type { Instrument } from "./bybit.ts";
+import { createTradeSetup, type SetupContext, type TradeSetup } from "./setup.ts";
+import { defaults, marginPercent, maxLossPercent } from "./types.ts";
 import type { Balance, Decision, Settings, Ticker } from "./types.ts";
 
 export type OrderPlan = {
   params: { side: "Buy" | "Sell"; orderType: Settings["orderType"]; qty: string; takeProfit: string;
     stopLoss: string; price?: string; timeInForce?: "IOC" };
   sizingEntry: number; rewardRisk: number; estimatedRisk: number; reservedMargin: number;
+  setup?: TradeSetup;
 };
 
 const marketEntryBuffer = 0.0015;
@@ -14,8 +17,7 @@ const exitBuffer = 0.001;
 export function validSettings(value: Partial<Settings>): value is Settings {
   return (value.environment === "testnet" || value.environment === "mainnet") &&
     (value.orderType === "Limit" || value.orderType === "Market") &&
-    Number.isInteger(value.leverage) && value.leverage! >= 1 && value.leverage! <= 5 &&
-    Number.isFinite(value.riskPercent) && value.riskPercent! >= 0.1 && value.riskPercent! <= 2 &&
+    value.leverage === defaults.leverage && value.riskPercent === defaults.riskPercent &&
     Number.isInteger(value.minConfidence) && value.minConfidence! >= 75 && value.minConfidence! <= 100;
 }
 
@@ -28,7 +30,7 @@ function roundStep(value: number, step: string, direction: "up" | "down") {
 }
 
 export function orderPlan(decision: Decision, settings: Settings, quote: Ticker, atr: number, balance: Balance,
-  instrument: Instrument, reserved: number): OrderPlan | string {
+  instrument: Instrument, reserved: number, context?: SetupContext): OrderPlan | string {
   if (!validSettings(settings)) return "Risk settings are outside supported limits.";
   if (decision.action === "HOLD") return "The model chose HOLD.";
   if (decision.confidence < settings.minConfidence) return "Confidence is below the configured threshold.";
@@ -59,30 +61,39 @@ export function orderPlan(decision: Decision, settings: Settings, quote: Ticker,
 
   const riskEntry = long ? ceiling : floor;
   const stopDistance = Math.abs(riskEntry - sl);
+  // A long limit cannot fill above its limit. Allow headroom for higher short fills.
+  const notionalEntry = long && settings.orderType === "Limit" ? limit :
+    Math.max(limit, quote.ask * (1 + marketEntryBuffer), quote.mark * (1 + marketEntryBuffer));
+  const marginPerUnit = notionalEntry / settings.leverage;
+  const estimatedLossPerUnit = stopDistance + notionalEntry * feeAllowance + sl * exitBuffer;
+  // Check per unit so rounding or a partial fill cannot increase the planned loss percentage.
+  if (estimatedLossPerUnit > worstEntry / settings.leverage * maxLossPercent / 100) {
+    return "Estimated stop loss exceeds 25% of trade margin.";
+  }
   if (!(atr > 0) || stopDistance > Math.min(riskEntry * 0.015, atr * 2)) {
     return "Stop distance exceeds the tighter of 1.5% and 2× ATR.";
   }
   const rewardRisk = Math.abs(tp - riskEntry) / stopDistance;
   if (rewardRisk < 1.5) return "Recalculated reward-to-risk is below 1.5.";
-  const budget = Math.min(balance.wallet, balance.equity) * settings.riskPercent / 100;
+  const marginCap = Math.min(balance.wallet, balance.equity) * marginPercent / 100;
   const available = (balance.available ?? 0) - reserved;
-  if (!(budget > 0) || !(available > 0)) return "No usable isolated USDT margin is available.";
+  if (!(marginCap > 0) || !(available > 0)) return "No usable isolated USDT margin is available.";
 
-  const notionalEntry = Math.max(quote.ask, riskEntry, limit);
-  const estimatedLossPerUnit = stopDistance + notionalEntry * feeAllowance + sl * exitBuffer;
-  const marginPerUnit = notionalEntry * (1 / settings.leverage + feeAllowance);
+  const reservePerUnit = marginPerUnit + notionalEntry * feeAllowance;
   const maxQty = settings.orderType === "Limit" ? instrument.maxQty : instrument.maxMarketQty;
-  const qty = roundStep(Math.min(budget / estimatedLossPerUnit, available / marginPerUnit, maxQty),
+  const qty = roundStep(Math.min(marginCap / marginPerUnit, available / reservePerUnit, maxQty),
     instrument.qtyStep, "down");
   const quantity = Number(qty);
   if (quantity < instrument.minQty || quantity * Math.min(limit, worstEntry) < instrument.minNotional ||
-      quantity * estimatedLossPerUnit > budget || quantity * marginPerUnit > available) {
+      quantity * marginPerUnit > marginCap || quantity * reservePerUnit > available) {
     return "Risk-sized quantity is outside the exchange or account limits.";
   }
+  const setup = createTradeSetup(decision, { orderType: settings.orderType, ...context }) ?? undefined;
   return {
     params: { side: long ? "Buy" : "Sell", orderType: settings.orderType, qty, takeProfit, stopLoss,
       ...(settings.orderType === "Limit" ? { price, timeInForce: "IOC" as const } : {}) },
     sizingEntry: riskEntry, rewardRisk, estimatedRisk: quantity * estimatedLossPerUnit,
-    reservedMargin: quantity * marginPerUnit,
+    reservedMargin: quantity * reservePerUnit,
+    setup,
   };
 }

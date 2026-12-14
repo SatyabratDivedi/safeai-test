@@ -18,6 +18,7 @@ import { useChartHistory, visibleBars } from "./chart-history";
 import { TradingViewPlot } from "./tradingview-plot";
 import { HeatLegend, useHeatmap } from "./heatmap";
 import { localTime, money, signed } from "./format";
+import { TradeSetupCard } from "./trade-setup-card";
 
 const names = { BTCUSDT: "Bitcoin", ETHUSDT: "Ethereum", SOLUSDT: "Solana" };
 
@@ -108,9 +109,10 @@ function useChartPreferences() {
   return { selection, setSelection, bars, setCandlesticks, layers, setLayers };
 }
 
-function PriceChart({ market: { symbol, candles, asset, signal }, failed, environment, preferences }: {
+function PriceChart({ market: { symbol, candles, asset, signal }, failed, environment, preferences, onTakeTradeAction }: {
   preferences: ReturnType<typeof useChartPreferences>;
   market: Market; failed: boolean; environment: Environment;
+  onTakeTradeAction?: (symbol: Symbol) => Promise<void> | void;
 }) {
   const [reset, setReset] = useState(0);
   const { selection, setSelection, bars, setCandlesticks, layers, setLayers } = preferences;
@@ -246,6 +248,13 @@ function PriceChart({ market: { symbol, candles, asset, signal }, failed, enviro
           <summary>Gemini · 5m · {decision.action} · {decision.confidence}% confidence · {signal?.status}</summary>
           {decision.reasoning}
         </details>}
+        <TradeSetupCard
+          decision={decision ?? signal?.decision}
+          symbol={symbol}
+          candles={candles}
+          liquidationReference={map.snapshot?.peaks ? { peaks: map.snapshot.peaks } : undefined}
+          onTakeTradeAction={onTakeTradeAction}
+        />
       </figure> : <VStack className="trade-chart-empty" align="center" justify="center" gap={2}>
         <ChartCandlestick size={26} aria-hidden />
         <Text color="secondary">{failed ? "Bybit prices unavailable. Retrying…" : `Loading ${label} candles…`}</Text>
@@ -254,8 +263,9 @@ function PriceChart({ market: { symbol, candles, asset, signal }, failed, enviro
   );
 }
 
-export const MarketChart = memo(function MarketChart({ assets, signals, overview, environment }: {
+export const MarketChart = memo(function MarketChart({ assets, signals, overview, environment, onTakeTradeAction }: {
   assets?: Asset[]; signals?: Signal[]; overview: ReturnType<typeof useMarketOverview>; environment: Environment;
+  onTakeTradeAction?: (symbol: Symbol) => Promise<void> | void;
 }) {
   const preferences = useChartPreferences();
   const [selected, setSelected] = useState<Symbol>("BTCUSDT");
@@ -286,7 +296,7 @@ export const MarketChart = memo(function MarketChart({ assets, signals, overview
         </HStack>
       </VStack>
       <PriceChart key={`${source}-${selected}-${preferences.selection.label}`} preferences={preferences} environment={assets ? environment : "mainnet"}
-        market={market} failed={assets ? !latest : failed} />
+        market={market} failed={assets ? !latest : failed} onTakeTradeAction={onTakeTradeAction} />
     </VStack>
   );
 });

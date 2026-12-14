@@ -1,15 +1,16 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { isIPv4 } from "node:net";
 import { NextRequest, NextResponse } from "next/server";
-import { geminiConfig, GeminiConfigError } from "../../../lib/trading/analysis.ts";
+import { geminiConfig, GeminiConfigError, indicators } from "../../../lib/trading/analysis.ts";
 import { Bybit, BybitError } from "../../../lib/trading/bybit.ts";
-import { validSettings } from "../../../lib/trading/risk.ts";
+import { tradingDatabase } from "../../../lib/trading/database.ts";
+import { orderPlan, validSettings } from "../../../lib/trading/risk.ts";
 import {
-  accounts, bot, dashboardHistory, encryptionConfigured, hasPendingOrders, saveAccount, saveSettings, seal, setRunning,
-  transaction, unseal,
+  accounts, bot, dashboardHistory, encryptionConfigured, hasPendingOrders, recordSignal, saveAccount, saveSettings, seal, setRunning,
+  stageOrder, transaction, unseal, updateOrder,
 } from "../../../lib/trading/store.ts";
-import { defaults } from "../../../lib/trading/types.ts";
-import type { Credentials, Dashboard, KeyIpPermissions, Settings } from "../../../lib/trading/types.ts";
+import { defaults, symbols } from "../../../lib/trading/types.ts";
+import type { Credentials, Dashboard, Decision, Environment, KeyIpPermissions, Settings, Symbol } from "../../../lib/trading/types.ts";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -68,6 +69,7 @@ export async function GET(request: NextRequest) {
     };
     return json({
       authenticated: true, configured: encryptionConfigured(), settings,
+      error: validSettings(config) ? undefined : "Run npm run trading:migrate to enable the new trade limits.",
       running: config.running, workerAt: config.workerAt?.getTime() ?? null,
       connected: {
         testnet: credentials.some(({ environment }) => environment === "testnet"),
@@ -90,7 +92,7 @@ class RequestError extends Error {
 
 function readSettings(value: unknown) {
   if (!value || typeof value !== "object" || !validSettings(value as Partial<Settings>)) {
-    throw new RequestError("Choose leverage from 1× to 5×, risk from 0.1% to 2%, and confidence from 75% to 100%.");
+    throw new RequestError("Use 10× leverage, 2.5% account risk and confidence from 75% to 100%.");
   }
   return value as Settings;
 }
@@ -155,6 +157,7 @@ async function dashboardOutboundIp() {
 
 async function start(environmentConfirmation: unknown) {
   const config = await bot();
+  if (!validSettings(config)) throw new RequestError("Run the trading migration to enable fixed risk settings.", 409);
   if (config.running) return;
   if (config.environment === "mainnet" && environmentConfirmation !== "mainnet") {
     throw new RequestError("Confirm that you want to start Mainnet trading.", 409);
@@ -181,6 +184,69 @@ async function start(environmentConfirmation: unknown) {
     if (latest.generation !== config.generation) throw new RequestError("Bot settings changed. Try again.", 409);
     await setRunning(db, true);
   });
+}
+
+async function takeTrade(rawSymbol: unknown) {
+  if (typeof rawSymbol !== "string" || !symbols.includes(rawSymbol as Symbol)) {
+    throw new RequestError("Choose a valid market to trade.");
+  }
+  const symbol = rawSymbol as Symbol;
+  const config = await bot();
+  if (!validSettings(config)) throw new RequestError("Run the trading migration to enable fixed risk settings.", 409);
+  const account = (await accounts()).find(({ environment }) => environment === config.environment);
+  if (!account) throw new RequestError("Save a Bybit API key in Trading settings first.", 409);
+
+  const exchange = new Bybit(account.environment, unseal(account));
+  const permissions = await exchange.validateKey();
+  if (!permissions.canTrade) throw new RequestError("Bybit key requires trade permissions.", 409);
+  if (await exchange.marginMode() !== "ISOLATED_MARGIN") throw new RequestError("Isolated margin is required.", 409);
+
+  const [initialPosition, workingEntry] = await Promise.all([
+    exchange.positions(symbol), exchange.hasWorkingEntry(symbol),
+  ]);
+  if (initialPosition.positions.length || workingEntry) {
+    throw new RequestError(`An open position or working order already exists for ${symbol}.`, 409);
+  }
+
+  const { client } = tradingDatabase();
+  const currentSignal = await client.currentSignal.findUnique({
+    where: { environment_accountId_symbol: { environment: config.environment, accountId: account.accountId, symbol } },
+  });
+  if (!currentSignal) {
+    throw new RequestError(`No recent signal found for ${symbol}.`, 404);
+  }
+  const decision = currentSignal.decision as Decision | null;
+  if (!decision || decision.action === "HOLD") {
+    throw new RequestError(`No active trade setup for ${symbol}.`, 409);
+  }
+
+  const closeAt = currentSignal.candleClose.getTime();
+  const [instrument, balance, allTickers, candles] = await Promise.all([
+    exchange.instrument(symbol),
+    exchange.balance(true),
+    exchange.tickers(symbol),
+    exchange.candles(symbol, closeAt),
+  ]);
+  const quote = allTickers.get(symbol);
+  if (!quote) throw new RequestError("Market quote is missing.", 502);
+
+  const computed = indicators(candles);
+  const plan = orderPlan(decision, config, quote, computed.atr14, balance, instrument, 0, {
+    candles,
+    orderType: config.orderType,
+  });
+  if (typeof plan === "string") throw new RequestError(plan, 409);
+
+  await exchange.setLeverage(symbol, config.leverage);
+  const linkId = "tp-man-" + createHash("sha256")
+    .update(`${config.environment}:${account.accountId}:${symbol}:${Date.now()}`).digest("hex").slice(0, 26);
+  const cycle = { environment: config.environment as Environment, accountId: account.accountId, closeAt };
+  await stageOrder(cycle, symbol, linkId, plan, { generation: config.generation, decision, snapshot: {} });
+
+  const orderId = await exchange.createOrder(symbol, linkId, plan.params);
+  await updateOrder(client, linkId, "Acknowledged", false, orderId);
+  await recordSignal(client, cycle, symbol, "Submitted", "Order placed via Take Trade.", decision);
+  return { orderId, setup: plan.setup };
 }
 
 export async function POST(request: NextRequest) {
@@ -223,6 +289,7 @@ export async function POST(request: NextRequest) {
     if (body.action === "pause") await transaction((db) => setRunning(db, false));
     else if (body.action === "settings") await configure(body);
     else if (body.action === "start") await start(body.confirmEnvironment);
+    else if (body.action === "take-trade") return json(await takeTrade(body.symbol));
     else return json({ error: "Unknown trading action." }, 400);
     return json({ ok: true });
   } catch (error) {
