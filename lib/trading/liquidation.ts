@@ -21,7 +21,7 @@ async function fetchClusters(url: URL, sweepStart: number) {
     const remaining = sweepStart - Date.now();
     if (remaining <= 0) throw new Error("MarginPad heatmap must be captured before the five-minute candle started.");
     const response = await fetch(url, {
-      redirect: "error", signal: AbortSignal.timeout(Math.min(8_000, remaining)),
+      redirect: "error", cache: "no-store", signal: AbortSignal.timeout(Math.min(8_000, remaining)),
     }).catch(() => null);
     if (response?.ok) return response;
 
@@ -37,31 +37,51 @@ async function fetchClusters(url: URL, sweepStart: number) {
   }
 }
 
-export async function liquidationProfile(symbol: Symbol, sweepStart: number): Promise<LiquidationProfile> {
+async function clusters(symbol: Symbol, sweepStart?: number) {
   const url = new URL("https://marginpad.io/api/v1/clusters");
   url.searchParams.set("symbol", symbol.slice(0, -"USDT".length));
-  const response = await fetchClusters(url, sweepStart);
-  const reply: { updatedAt?: unknown; clusters?: unknown } | null = await response.json().catch(() => null);
+  const response = await fetchClusters(url, sweepStart ?? Date.now() + 9_000);
+  const reply: { symbol?: string; stale?: boolean; updatedAt?: unknown; clusters?: unknown } | null = await response.json().catch(() => null);
   const updatedAt = typeof reply?.updatedAt === "string" ? Date.parse(reply.updatedAt) : reply?.updatedAt;
-  if (typeof updatedAt !== "number" || !Number.isSafeInteger(updatedAt) || !Array.isArray(reply?.clusters)) {
+  if (reply?.stale || (reply?.symbol && reply.symbol !== symbol.slice(0, -4)) ||
+      typeof updatedAt !== "number" || !Number.isSafeInteger(updatedAt) || !Array.isArray(reply?.clusters)) {
     throw new Error("MarginPad returned an invalid heatmap snapshot.");
   }
   const observedAt = Date.now();
-  if (observedAt >= sweepStart || updatedAt >= sweepStart || updatedAt > observedAt + 5_000 || sweepStart - updatedAt > intervalMs) {
+  const deadline = sweepStart ?? observedAt;
+  if ((sweepStart != null && (observedAt >= sweepStart || updatedAt >= sweepStart)) ||
+      updatedAt > observedAt + 5_000 || deadline - updatedAt > intervalMs) {
     throw new Error("MarginPad heatmap needs a fresh snapshot captured before the five-minute candle started.");
   }
-  const levels = new Map<number, number>();
+  const longs = new Map<number, number>();
+  const shorts = new Map<number, number>();
   for (const cluster of reply.clusters) {
     const { price, side: rawSide, est_notional: intensity } = cluster ?? {};
     if (!validPrice(price) || typeof intensity !== "number" || !Number.isFinite(intensity) || intensity < 0) {
       throw new Error("MarginPad returned an invalid heatmap cluster.");
     }
     const side = typeof rawSide === "string" ? rawSide.toLowerCase() : null;
-    if (side === "long" || side === "long_liquidated") continue;
-    if (side !== "short" && side !== "short_liquidated") throw new Error("MarginPad returned an unknown liquidation side.");
+    const levels = side === "long" || side === "long_liquidated" ? longs
+      : side === "short" || side === "short_liquidated" ? shorts : null;
+    if (!levels) throw new Error("MarginPad returned an unknown liquidation side.");
     levels.set(price, Math.max(levels.get(price) ?? 0, intensity));
   }
-  return { updatedAt, levels: Array.from(levels, ([price, intensity]) => ({ price, intensity })) };
+  const list = (levels: Map<number, number>) => Array.from(levels, ([price, intensity]) => ({ price, intensity }));
+  return { updatedAt, shorts: list(shorts), longs: list(longs) };
+}
+
+export async function liquidationProfile(symbol: Symbol, sweepStart: number): Promise<LiquidationProfile> {
+  const { updatedAt, shorts } = await clusters(symbol, sweepStart);
+  return { updatedAt, levels: shorts };
+}
+
+// Display only. This snapshot cannot substitute for a worker's pre-open capture.
+export async function liquidationMap(symbol: Symbol) {
+  const { updatedAt, longs, shorts } = await clusters(symbol);
+  return { symbol, updatedAt, levels: [
+    ...longs.map(level => ({ ...level, side: "Long" as const })),
+    ...shorts.map(level => ({ ...level, side: "Short" as const })),
+  ] };
 }
 
 export function findLiquidationSetup(profile: LiquidationProfile, previousClose: number, candle: Candle): LiquidationSetup | null {

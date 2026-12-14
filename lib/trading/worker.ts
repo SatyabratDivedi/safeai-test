@@ -278,7 +278,7 @@ async function chart(exchange: Bybit, symbol: Symbol, now: number) {
   const key = `${exchange.environment}:${symbol}`;
   const cached = chartCache.get(key);
   if (cached?.closeAt === closeAt) return cached.candles;
-  const candles = await exchange.candles(symbol, closeAt, 48);
+  const candles = await exchange.candles(symbol, closeAt);
   chartCache.set(key, { closeAt, candles });
   return candles;
 }

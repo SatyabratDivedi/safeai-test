@@ -1,4 +1,4 @@
-import { indicators } from "./analysis.ts";
+import { indicators } from "./indicators.ts";
 import type { Candle, Symbol } from "./types.ts";
 
 export function marketOverview(candles: Candle[]) {
@@ -20,4 +20,4 @@ export function marketOverview(candles: Candle[]) {
 }
 
 export type MarketOverview = ReturnType<typeof marketOverview>;
-export type OverviewSnapshot = { closeAt: number; markets: Partial<Record<Symbol, MarketOverview & { candles: Candle[] }>> };
+export type OverviewSnapshot = { closeAt: number; markets: Partial<Record<Symbol, MarketOverview & { candles: Candle[]; warmup: Candle[] }>> };

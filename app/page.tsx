@@ -196,7 +196,7 @@ export default function TradingDashboard() {
           <StatusArt />
         </section>
 
-        <MarketChart assets={marketData} overview={overview} environment={settings.environment} />
+        <MarketChart signals={data?.currentSignals} assets={marketData} overview={overview} environment={settings.environment} />
 
         <Activity key={settings.environment} currentSignals={data?.currentSignals ?? []}
           decisions={data?.decisions ?? []} pnl={data?.pnl ?? []} running={running} />

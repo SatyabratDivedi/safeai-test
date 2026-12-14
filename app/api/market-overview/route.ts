@@ -11,7 +11,7 @@ async function load(closeAt: number): Promise<OverviewSnapshot> {
   await Promise.all(symbols.map(async (symbol) => {
     try {
       const candles = await exchange.candles(symbol, closeAt);
-      markets[symbol] = { ...marketOverview(candles), candles: candles.slice(-288) };
+      markets[symbol] = { ...marketOverview(candles), warmup: candles.slice(0, -288), candles: candles.slice(-288) };
     } catch (error) {
       console.warn("Market overview unavailable", symbol, error);
     }
