@@ -343,12 +343,12 @@ export function Backtest() {
       <VStack gap={2}>
         <Heading level={1} className="trade-title">12-month trade backtest</Heading>
         <Text color="secondary">Bybit · BTC, ETH &amp; SOL perpetuals · {days?.length ? label(days[0].date) + " – " + label(days.at(-1)!.date) + " UTC" : "Last 12 complete months"}</Text>
-        <Text type="supporting" color="secondary">Hourly breakout rules without AI filtering. Gross results exclude fees, funding and slippage.</Text>
+        <Text type="supporting" color="secondary">Safe Core weekday breakout rules without AI filtering. Gross results exclude fees, funding and slippage.</Text>
       </VStack>
       {!days ? <Text role="status">Replaying hourly market history…</Text> : days.length ? <Report days={days} /> :
         <HStack align="center" gap={3}><Text role="alert">Complete Bybit history is unavailable.</Text>
           <Button label="Retry" onClick={() => { setDays(undefined); retry(attempt + 1); }} /></HStack>}
-      <Text color="secondary" type="supporting">Each entry uses 10% of the shared cash balance at 10× leverage at the next hourly open. Stops use 1.5× ATR capped at 2.2%, with a 2× reward target. Stops take priority when both levels are hit. Daily P&amp;L reflects realized results on the UTC day each trade closes. Open and close timestamps reflect hourly candle boundaries in UTC. A dash means no closed trades.</Text>
+      <Text color="secondary" type="supporting">Weekday-only UTC entries require 4H EMA 21/50 alignment with 6-bar (24h) persistence, rising 1H ADX ≥ 22, and 1.5× ATR ≤ 2.2%. Each entry risks 0.75% of the shared cash balance (capped at 10% margin at 10× leverage) at the next hourly open, with a 1.5× ATR stop and 2× reward target. Stops take priority when both levels are hit. Daily P&amp;L reflects realized results on the UTC day each trade closes. Open and close timestamps reflect hourly candle boundaries in UTC. A dash means no closed trades.</Text>
     </VStack>
   </AppShell>;
 }

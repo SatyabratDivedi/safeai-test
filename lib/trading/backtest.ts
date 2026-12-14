@@ -1,6 +1,9 @@
 import { higherTimeframeTrend, indicators } from "./indicators.ts";
 import { chartCandles } from "./chart-intervals.ts";
-import { defaults, marginPercent, maxStopPercent, minRewardRisk, strategyIntervalMs as hour, symbols } from "./types.ts";
+import {
+  defaults, isWeekdayUtc, marginPercent, maxStopPercent, minAdxTrend, minRewardRisk, riskPercent,
+  strategyIntervalMs as hour, symbols,
+} from "./types.ts";
 import type { Candle, Symbol } from "./types.ts";
 
 export const initialCapital = 1000;
@@ -37,6 +40,8 @@ export function period(now: Date) {
 }
 
 function enter(bars: Candle[], fourHour: Candle[], i: number, balance: number): Position | undefined {
+  const entryBar = bars[i];
+  if (!isWeekdayUtc(entryBar.start)) return;
   const last = bars[i - 1];
   // Reject non-breakouts before computing the full indicator window.
   const prior = bars.slice(i - 21, i - 1);
@@ -46,19 +51,23 @@ function enter(bars: Candle[], fourHour: Candle[], i: number, balance: number): 
   const { trend } = higherTimeframeTrend(fourHour.slice(end - 100, end));
   if (trend !== (long ? "Bullish" : "Bearish")) return;
   const m = indicators(bars.slice(i - 300, i));
-  if (m.adx14 < 22 || last.volume <= m.volumeSma20) return;
+  if (m.adx14 < minAdxTrend || !m.adxRising || last.volume <= m.volumeSma20) return;
   if (long ? !(m.ema9 > m.ema21 && m.macd.histogram > 0 && m.rsi14 > 50 && m.rsi14 < 75)
            : !(m.ema9 < m.ema21 && m.macd.histogram < 0 && m.rsi14 > 25 && m.rsi14 < 50)) return;
-  const entry = bars[i].open;
+  const entry = entryBar.open;
+  const distance = 1.5 * m.atr14;
+  // Reject excess-volatility regimes instead of clamping the stop below 1.5× ATR.
+  if (!(distance > 0) || distance > maxStopPercent * entry) return;
   const side = long ? 1 : -1;
-  const distance = Math.min(1.5 * m.atr14, maxStopPercent * entry);
-  const quantity = side * balance * marginPercent / 100 * defaults.leverage / entry;
+  const riskUsd = balance * riskPercent / 100;
+  const maxNotional = balance * marginPercent / 100 * defaults.leverage;
+  const quantity = side * Math.min(riskUsd / distance, maxNotional / entry);
   return {
     entry,
     quantity,
     stop: entry - side * distance,
     target: entry + side * distance * minRewardRisk,
-    openedAt: bars[i].start,
+    openedAt: entryBar.start,
     leverage: defaults.leverage,
   };
 }

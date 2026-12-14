@@ -70,21 +70,32 @@ export function orderPlan(decision: Decision, settings: Settings, quote: Ticker,
   if (estimatedLossPerUnit > worstEntry / settings.leverage * maxLossPercent / 100) {
     return "Estimated stop loss exceeds 25% of trade margin.";
   }
-  if (!(atr > 0) || stopDistance > Math.min(riskEntry * maxStopPercent, atr * 2)) {
+  if (!(atr > 0)) return "ATR is unavailable.";
+  if (atr * 1.5 > riskEntry * maxStopPercent) {
+    return "Volatility is too high: 1.5× ATR exceeds the 2.2% stop limit.";
+  }
+  if (stopDistance > Math.min(riskEntry * maxStopPercent, atr * 2)) {
     return "Stop distance exceeds the tighter of 2.2% and 2× ATR.";
   }
   const rewardRisk = Math.abs(tp - riskEntry) / stopDistance;
   if (rewardRisk < minRewardRisk) return "Recalculated reward-to-risk is below 2.0.";
-  const marginCap = Math.min(balance.wallet, balance.equity) * marginPercent / 100;
+  const accountBase = Math.min(balance.wallet, balance.equity);
+  const marginCap = accountBase * marginPercent / 100;
+  const riskCap = accountBase * settings.riskPercent / 100;
   const available = (balance.available ?? 0) - reserved;
-  if (!(marginCap > 0) || !(available > 0)) return "No usable isolated USDT margin is available.";
+  if (!(marginCap > 0) || !(riskCap > 0) || !(available > 0)) return "No usable isolated USDT margin is available.";
 
   const reservePerUnit = marginPerUnit + notionalEntry * feeAllowance;
   const maxQty = settings.orderType === "Limit" ? instrument.maxQty : instrument.maxMarketQty;
-  const qty = roundStep(Math.min(marginCap / marginPerUnit, available / reservePerUnit, maxQty),
-    instrument.qtyStep, "down");
+  const qty = roundStep(Math.min(
+    riskCap / estimatedLossPerUnit,
+    marginCap / marginPerUnit,
+    available / reservePerUnit,
+    maxQty,
+  ), instrument.qtyStep, "down");
   const quantity = Number(qty);
   if (quantity < instrument.minQty || quantity * Math.min(limit, worstEntry) < instrument.minNotional ||
+      quantity * estimatedLossPerUnit > riskCap ||
       quantity * marginPerUnit > marginCap || quantity * reservePerUnit > available) {
     return "Risk-sized quantity is outside the exchange or account limits.";
   }

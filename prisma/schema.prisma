@@ -14,7 +14,7 @@ model Bot {
   singleton     Boolean   @id @default(true)
   environment   String    @default("testnet")
   leverage      Int       @default(10)
-  riskPercent   Float     @default(2.5) @map("risk_percent")
+  riskPercent   Float     @default(0.75) @map("risk_percent")
   minConfidence Int       @default(75) @map("min_confidence")
   orderType     String    @default("Limit") @map("order_type")
   running       Boolean   @default(false)

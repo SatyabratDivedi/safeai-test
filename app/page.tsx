@@ -21,7 +21,7 @@ import { MarketChart } from "../components/trading/market-chart";
 import { Countdown, StatusArt } from "../components/trading/status-art";
 import { LiveMarketOverview, useMarketOverview } from "../components/trading/market-overview";
 import { TradeCriteria } from "../components/trading/trade-criteria";
-import { defaults, marginPercent, maxLossPercent, minRewardRisk, nextStrategyClose } from "../lib/trading/types";
+import { defaults, marginPercent, minRewardRisk, nextStrategyClose } from "../lib/trading/types";
 import type { Dashboard } from "../lib/trading/types";
 
 const navigation = [
@@ -222,8 +222,9 @@ export default function TradingDashboard() {
               <dl className="trade-settings-list">
                 <dt>Entry order</dt><dd>{settings.orderType === "Limit" ? "Limit · IOC" : "Market"}</dd>
                 <dt>Isolated leverage</dt><dd>{settings.leverage}×</dd>
-                <dt>Margin per trade</dt><dd>{marginPercent}% of balance</dd>
-                <dt>Loss limit per trade</dt><dd>{maxLossPercent}% of margin</dd>
+                <dt>Max margin per trade</dt><dd>{marginPercent}% of balance</dd>
+                <dt>Risk per trade</dt><dd>{settings.riskPercent}% of equity</dd>
+                <dt>Trading session</dt><dd>Mon–Fri UTC</dd>
                 <dt>Minimum AI confidence</dt><dd>{settings.minConfidence}%</dd>
                 <dt>Minimum reward-to-risk</dt><dd>{minRewardRisk} : 1</dd>
               </dl>

@@ -14,7 +14,9 @@ import {
   savePnl, savePnlCursor, saveSnapshot, stageOrder, transaction, unseal, updateOrder,
 } from "./store.ts";
 import type { Bot, Cycle, Database } from "./store.ts";
-import { intervalMs, nextStrategyClose, settlementMs, strategyIntervalMs, symbols } from "./types.ts";
+import {
+  intervalMs, isWeekdayUtc, minAdxTrend, nextStrategyClose, settlementMs, strategyIntervalMs, symbols,
+} from "./types.ts";
 import type { Candle, Decision, Environment, Symbol } from "./types.ts";
 
 const strategyInterval = chartIntervals[1];
@@ -26,7 +28,13 @@ const heatmapLeadMs = 15_000;
 const dayMs = 86_400_000;
 const rejectedCodes = new Set([10001, 10003, 10004, 10005, 110001, 110003, 110004, 110007, 110012, 110017, 110094]);
 type Analysis = {
-  decision: Decision; atr: number; hadPosition: boolean; snapshot: Prisma.InputJsonObject;
+  decision: Decision;
+  atr: number;
+  adx14: number;
+  adxRising: boolean;
+  higherTimeframe4h: ReturnType<typeof higherTimeframeTrend>;
+  hadPosition: boolean;
+  snapshot: Prisma.InputJsonObject;
 };
 type HeatmapReference = Pick<Awaited<ReturnType<typeof liquidationMap>>, "updatedAt" | "peaks">;
 
@@ -123,11 +131,15 @@ export async function analyzeMarket(exchange: Bybit, closeAt: number, symbol: Sy
   const computed = indicators(candles);
   const higherTimeframe4h = higherTimeframeTrend(htfCandles);
   const reference = heatmaps?.forClose(closeAt, symbol);
-  const snapshot = { candles: candles.slice(-100), indicators: computed, higher_timeframe_4h: higherTimeframe4h, ...quotes,
+  const snapshot = { candles: candles.slice(-100), indicators: computed, higher_timeframe_4h: higherTimeframe4h,
+    is_weekday_utc: isWeekdayUtc(closeAt), candle_close_utc: new Date(closeAt).toISOString(), ...quotes,
     open_interest_sample: interest, funding_24h: funding, positions: account.positions,
     has_open_position: account.positions.length > 0, ...(reference ? { liquidation_reference: reference } : {}) };
   const decision = await analyze(symbol, { ...snapshot, candles: snapshot.candles.slice(-50) });
-  return { decision, atr: computed.atr14, hadPosition: account.positions.length > 0, snapshot };
+  return {
+    decision, atr: computed.atr14, adx14: computed.adx14, adxRising: computed.adxRising,
+    higherTimeframe4h, hadPosition: account.positions.length > 0, snapshot,
+  };
 }
 
 async function evaluate(db: Database, exchange: Bybit, cycle: Cycle, symbol: Symbol, heatmaps?: HeatmapCaptures): Promise<Analysis | null> {
@@ -143,7 +155,7 @@ async function evaluate(db: Database, exchange: Bybit, cycle: Cycle, symbol: Sym
 
 async function execute(db: Database, exchange: Bybit, cycle: Cycle, config: Bot, analysis: Analysis,
   reserved: number, signal: AbortSignal) {
-  const { decision, atr, hadPosition, snapshot } = analysis;
+  const { decision, atr, adx14, adxRising, higherTimeframe4h, hadPosition, snapshot } = analysis;
   const { symbol } = decision;
   const log = (status: string, reason: string) => recordSignal(db, cycle, symbol, status, reason);
   const skip = async (reason: string) => { await log("Skipped", reason); return 0; };
@@ -153,7 +165,12 @@ async function execute(db: Database, exchange: Bybit, cycle: Cycle, config: Bot,
     return 0;
   }
   if (signal.aborted) return skip("The worker can no longer submit orders.");
+  if (!isWeekdayUtc(cycle.closeAt)) return skip("Weekend entries (Sat–Sun UTC) are disabled.");
   if (hadPosition) return skip("The pair already had an open position.");
+  if (higherTimeframe4h.trend !== (decision.action === "LONG" ? "Bullish" : "Bearish")) {
+    return skip("4H trend (EMA 21/50 + 6-bar persistence) does not confirm this direction.");
+  }
+  if (adx14 < minAdxTrend || !adxRising) return skip("1H ADX 14 must be at least 22 and rising.");
   if (decision.confidence < config.minConfidence) return skip("Confidence is below the configured threshold.");
   if (expired()) return skip("The candle execution window has closed.");
   const pending = await pendingOrders(db, cycle.environment, cycle.accountId);
@@ -242,6 +259,11 @@ export async function runCycle(closeAt: number, signal?: AbortSignal, heatmaps?:
     const cycle = { environment: config.environment, accountId: account.accountId, closeAt };
     const claimed = await claimCycle(db, cycle, config.generation, symbols);
     if (!claimed.length) return;
+    if (!isWeekdayUtc(closeAt)) {
+      await Promise.all(claimed.map((symbol) =>
+        recordSignal(db, cycle, symbol, "Hold", "Weekend entries (Sat–Sun UTC) are disabled.")));
+      return;
+    }
     let exchange: Bybit;
     try {
       exchange = new Bybit(config.environment, unseal(account));

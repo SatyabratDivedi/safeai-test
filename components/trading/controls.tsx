@@ -197,8 +197,7 @@ export function SettingsModal({ settings, connected, command, close }: {
           <TextInput label="Bybit API secret" type="password" value={secret} onChange={setSecret} autoComplete="new-password" />
           <ApiKeyPermissions key={environment} environment={environment} connected={connected[environment]} />
           <Text type="supporting" color="secondary">
-            Each trade uses up to {marginPercent}% of balance at {defaults.leverage}× isolated leverage.
-            Planned loss is capped at {maxLossPercent}% of trade margin. Slippage can increase losses.
+            Each trade risks up to {defaults.riskPercent}% of account equity (using up to {marginPercent}% of balance at {defaults.leverage}× isolated leverage, max {maxLossPercent}% of margin). Entries pause on weekends (Sat–Sun UTC). Slippage can increase losses.
           </Text>
           <section className="trade-form-grid">
             <label>Confidence %

@@ -171,3 +171,29 @@ test("multi-trade day totals equal the exact sum of closed trades on every day",
   assert.equal(days[1].balance, 100000 + sumPnl);
   assert.deepEqual(days[1].trades.map(t => t.outcome), ["tp", "sl"]);
 });
+
+test("Option C rules skip weekend entries, reject high-ATR spikes, and cap SL loss at 0.75% of equity", () => {
+  // 2024-03-02 is Saturday UTC: breakout bar at 22:00 UTC must be skipped.
+  const saturday = Date.UTC(2024, 2, 2);
+  const flatSat = flatBars(saturday, 2, 100);
+  const satDays = replay({ BTCUSDT: shortBreakoutBars(saturday, 0, "sl"), ETHUSDT: flatSat, SOLUSDT: flatSat });
+  assert.equal(satDays[0].exits, 0);
+  assert.equal(satDays[1].exits, 0);
+
+  // Weekday (Friday 2024-03-01) stop-loss is sized to <= 0.75% of $1,000 ($7.50).
+  const friday = Date.UTC(2024, 2, 1);
+  const flatFri = flatBars(friday, 2, 100);
+  const slDays = replay({ BTCUSDT: shortBreakoutBars(friday, 0, "sl"), ETHUSDT: flatFri, SOLUSDT: flatFri });
+  const slTrade = slDays[0].trades[0];
+  assert.ok(slTrade);
+  assert.equal(slTrade.outcome, "sl");
+  assert.ok(slTrade.pnl < 0 && slTrade.pnl >= -750, `Expected SL loss capped at $7.50, got ${slTrade.pnl / 100}`);
+
+  // High-volatility bars where 1.5× ATR > 2.2% of entry must be skipped instead of clamped.
+  const highVol = shortBreakoutBars(friday, 0, "sl").map((bar, idx) =>
+    idx >= warmup - 40 && idx <= warmup + 21
+      ? { ...bar, high: Number((bar.close + 3.5).toFixed(4)), low: Number((bar.close - 3.5).toFixed(4)) }
+      : bar);
+  const highVolDays = replay({ BTCUSDT: highVol, ETHUSDT: flatFri, SOLUSDT: flatFri });
+  assert.equal(highVolDays[0].exits, 0);
+});

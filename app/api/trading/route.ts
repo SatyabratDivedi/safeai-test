@@ -93,7 +93,7 @@ class RequestError extends Error {
 
 function readSettings(value: unknown) {
   if (!value || typeof value !== "object" || !validSettings(value as Partial<Settings>)) {
-    throw new RequestError("Use 10× leverage, 2.5% account risk and confidence from 75% to 100%.");
+    throw new RequestError(`Use ${defaults.leverage}× leverage, ${defaults.riskPercent}% account risk and confidence from 75% to 100%.`);
   }
   return value as Settings;
 }

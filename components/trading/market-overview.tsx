@@ -34,6 +34,7 @@ function cell(key: keyof MarketOverview, market?: MarketOverview) {
   if (!market) return "—";
   const value = market[key];
   if (value == null) return "—";
+  if (typeof value === "boolean") return value ? "Yes" : "No";
   if (typeof value === "string") {
     if (key === "assessment") return value;
     const tone = value === "Bullish" ? "trade-positive" : value === "Bearish" ? "trade-negative" : "";

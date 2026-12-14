@@ -6,7 +6,8 @@ import { liquidationMap } from "../lib/trading/liquidation.ts";
 import { orderPlan, validSettings } from "../lib/trading/risk.ts";
 import { Bybit, BybitError } from "../lib/trading/bybit.ts";
 import type { Instrument } from "../lib/trading/bybit.ts";
-import { defaults, intervalMs, strategyIntervalMs } from "../lib/trading/types.ts";
+import { higherTimeframeTrend } from "../lib/trading/indicators.ts";
+import { defaults, intervalMs, isWeekdayUtc, strategyIntervalMs } from "../lib/trading/types.ts";
 import type { Decision } from "../lib/trading/types.ts";
 import { analyzeMarket, eligibleClose, eligibleHeatmapStart, HeatmapCaptures } from "../lib/trading/worker.ts";
 
@@ -34,6 +35,7 @@ test("analysis excludes the active candle and validates continuity before calcul
   assert.equal(candles.at(-1)?.start, closeAt - strategyIntervalMs);
   assert.deepEqual(indicators(candles), {
     ema9: 100, ema21: 100, ema50: 100, ema200: 100, rsi14: 50, atr14: 2, adx14: 0,
+    previousAdx14: 0, adxRising: false,
     donchian20: { high: 101, low: 99 },
     macd: { line: 0, signal: 0, histogram: 0 }, volumeSma20: 10,
   });
@@ -335,24 +337,31 @@ test("Bybit position reads reject malformed pages, wrong symbols and repeated cu
   assert.equal(request.mock.callCount() - calls, 2);
 });
 
-test("limit orders are sized below the wallet risk cap and only use available isolated margin", () => {
+test("limit orders are sized below the 0.75% wallet risk cap and only use available isolated margin", () => {
   const plan = orderPlan(decision, defaults, quote, 1, wallet, instrument, 0);
   if (typeof plan === "string") assert.fail(plan);
   assert.equal(plan.params.timeInForce, "IOC");
   assert.equal(plan.params.takeProfit, "103.00");
   assert.equal(plan.params.stopLoss, "99.00");
   assert.equal(defaults.leverage, 10);
-  assert.equal(defaults.riskPercent, 2.5);
+  assert.equal(defaults.riskPercent, 0.75);
   assert.equal(validSettings({ ...defaults, leverage: 5 }), false);
-  assert.equal(validSettings({ ...defaults, riskPercent: 3 }), false);
+  assert.equal(validSettings({ ...defaults, riskPercent: 2.5 }), false);
   const margin = Number(plan.params.qty) * Number(plan.params.price) / defaults.leverage;
-  assert.equal(margin, 100);
-  assert.ok(plan.estimatedRisk > 0 && plan.estimatedRisk <= margin * 0.25);
+  assert.ok(margin > 0 && margin <= 100);
+  assert.ok(plan.estimatedRisk > 0 && plan.estimatedRisk <= wallet.equity * 0.0075);
+  assert.ok(plan.estimatedRisk <= margin * 0.25);
   assert.ok(plan.reservedMargin > margin); // fees
+  // Tight stop hits the 10% margin ceiling rather than exceeding 10× isolated margin.
+  const tightStop = orderPlan({ ...decision, stop_loss: 99.6, take_profit: 101 }, defaults, quote, 0.5, wallet, instrument, 0);
+  if (typeof tightStop === "string") assert.fail(tightStop);
+  assert.equal(Number(tightStop.params.qty) * Number(tightStop.params.price) / defaults.leverage, 100);
   const lowerEquity = orderPlan(decision, defaults, quote, 1, { ...wallet, equity: 500 }, instrument, 0);
   if (typeof lowerEquity === "string") assert.fail(lowerEquity);
-  assert.equal(lowerEquity.params.qty, "5.000");
+  assert.ok(lowerEquity.estimatedRisk <= 500 * 0.0075);
+  assert.ok(Number(lowerEquity.params.qty) < Number(plan.params.qty));
   assert.match(String(orderPlan(decision, defaults, quote, 1, wallet, { ...instrument, maxLeverage: 9 }, 0)), /maximum/);
+  assert.match(String(orderPlan(decision, defaults, quote, 1.6, wallet, instrument, 0)), /Volatility is too high/);
   assert.ok(plan.rewardRisk >= 2);
   assert.match(String(orderPlan({ ...decision, take_profit: 101.8, stop_loss: 99 }, defaults, quote, 1, wallet, instrument, 0)), /below 2\.0/);
   const restricted = orderPlan(decision, defaults, quote, 1, { ...wallet, available: 50 }, instrument, 48);
@@ -369,7 +378,7 @@ test("both sides reject a stop above the margin loss cap after fees and slippage
   }
 });
 
-test("fresh market sizing enforces the short bracket, ATR stop and recalculated reward-to-risk", () => {
+test("fresh market sizing enforces the short bracket, ATR stop, 0.75% risk cap and recalculated reward-to-risk", () => {
   const short: Decision = { ...decision, action: "SHORT", take_profit: 96, stop_loss: 100.8 };
   const settings = { ...defaults, orderType: "Market" as const };
   const plan = orderPlan(short, settings, quote, 0.75, wallet, instrument, 0);
@@ -378,13 +387,40 @@ test("fresh market sizing enforces the short bracket, ATR stop and recalculated 
   assert.equal(plan.params.timeInForce, undefined);
   assert.ok(plan.sizingEntry < quote.bid);
   const margin = Number(plan.params.qty) * plan.sizingEntry / defaults.leverage;
-  assert.ok(margin <= 100 && margin > 99);
+  assert.ok(margin > 0 && margin <= 100);
+  assert.ok(plan.estimatedRisk > 0 && plan.estimatedRisk <= wallet.equity * 0.0075);
   assert.ok(plan.estimatedRisk <= margin * 0.25);
   assert.match(String(orderPlan(short, settings, quote, 0.1, wallet, instrument, 0)), /ATR/);
+  assert.match(String(orderPlan(short, settings, quote, 1.6, wallet, instrument, 0)), /Volatility is too high/);
   assert.match(String(orderPlan({ ...short, take_profit: 99.2, risk_reward_ratio: 9 },
     settings, quote, 1, wallet, instrument, 0)), /reward-to-risk/);
   assert.match(String(orderPlan({ ...short, confidence: 74 }, settings, quote, 1, wallet, instrument, 0)), /Confidence/);
   assert.match(String(orderPlan({ ...short, stop_loss: 99 }, settings, quote, 1, wallet, instrument, 0)), /bracket/);
+});
+
+test("4H trend requires EMA 21/50 alignment and 6 consecutive closed 4H bars, and weekday check filters weekends", () => {
+  const mk = (closes: number[]) => closes.map((close, i) => ({
+    start: i * 4 * strategyIntervalMs, open: close, high: close + 0.5, low: close - 0.5, close, volume: 10,
+  }));
+  // Steady downtrend followed by a single bounce candle above EMA 50 must remain Neutral (not Bullish).
+  const oneBarFlip = Array.from({ length: 100 }, (_, i) => (i < 99 ? 120 - i * 0.2 : 112));
+  const flipTrend = higherTimeframeTrend(mk(oneBarFlip));
+  assert.ok(flipTrend.close > flipTrend.ema50);
+  assert.equal(flipTrend.consecutiveAbove, 1);
+  assert.equal(flipTrend.trend, "Neutral");
+
+  // Sustained uptrend keeps EMA 21 > EMA 50 and >= 6 consecutive bars above EMA 50.
+  const sustainedBull = Array.from({ length: 100 }, (_, i) => 100 + i * 0.3);
+  const bullTrend = higherTimeframeTrend(mk(sustainedBull));
+  assert.equal(bullTrend.trend, "Bullish");
+  assert.equal(bullTrend.consecutiveAbove, 6);
+  assert.ok(bullTrend.ema21 > bullTrend.ema50);
+
+  // Weekday UTC filter allows Mon-Fri and rejects Sat-Sun.
+  assert.equal(isWeekdayUtc(Date.UTC(2026, 2, 1, 2, 0)), false);  // Sun Mar 1, 2026
+  assert.equal(isWeekdayUtc(Date.UTC(2026, 1, 28, 22, 0)), false); // Sat Feb 28, 2026
+  assert.equal(isWeekdayUtc(Date.UTC(2026, 2, 2, 0, 0)), true);   // Mon Mar 2, 2026
+  assert.equal(isWeekdayUtc(Date.UTC(2026, 2, 6, 23, 0)), true);  // Fri Mar 6, 2026
 });
 
 test("trade setup generates trade score, position, stop loss, and TP targets including liquidity pool", () => {

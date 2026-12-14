@@ -26,7 +26,20 @@ loadTradingEnv();
 const connectionString = process.env.DATABASE_URL;
 if (!connectionString) throw new Error("DATABASE_URL is missing.");
 
+const parsedUrl = new URL(connectionString);
+if (
+  (parsedUrl.hostname.endsWith(".pooler.supabase.com") && parsedUrl.port === "6543") ||
+  parsedUrl.searchParams.get("pgbouncer") === "true"
+) {
+  console.error(
+    "TradePilot migration failed.",
+    "DATABASE_URL uses a transaction pooler (port 6543 / pgbouncer=true), which breaks session advisory locks. Use the Session pooler (port 5432) or Direct connection.",
+  );
+  process.exit(1);
+}
+
 const db = new pg.Client({ connectionString, connectionTimeoutMillis: 4_000 });
+let locked = false;
 try {
   await db.connect();
   const { rows: [state] } = await db.query<{ locked: boolean; legacy: boolean; hasMigrationTable: boolean }>(`
@@ -39,7 +52,8 @@ try {
           AND c.relname IN ('bot', 'credentials', 'snapshots', 'evaluations', 'orders', 'closed_pnl', 'pnl_sync')
       ) AS legacy
   `);
-  if (!state.locked) throw new Error("Another TradePilot migration is running.");
+  locked = state.locked;
+  if (!locked) throw new Error("Another TradePilot migration is running.");
 
   // Prisma can create an empty history table before it has any migrations to track.
   const hasHistory = state.hasMigrationTable &&
@@ -54,5 +68,8 @@ try {
   console.error("TradePilot migration failed.", (error as { code?: string }).code ?? (error as Error).message);
   process.exitCode = 1;
 } finally {
-  await db.end();
+  if (locked) {
+    await db.query("SELECT pg_advisory_unlock(hashtext('tradepilot:migrate'))").catch(() => {});
+  }
+  await db.end().catch(() => {});
 }

@@ -48,11 +48,19 @@ export type Dashboard = {
 
 export const marginPercent = 10;
 export const maxLossPercent = 25;
+export const riskPercent = 0.75;
 export const minRewardRisk = 2;
 export const maxStopPercent = 0.022;
+export const minAdxTrend = 22;
+export const htfTrendPersistence = 6;
 export const defaults: Settings = {
-  environment: "testnet", leverage: 10, riskPercent: marginPercent * maxLossPercent / 100, minConfidence: 75, orderType: "Limit",
+  environment: "testnet", leverage: 10, riskPercent, minConfidence: 75, orderType: "Limit",
 };
+
+export function isWeekdayUtc(timestampMs: number) {
+  const day = new Date(timestampMs).getUTCDay();
+  return day !== 0 && day !== 6;
+}
 
 export function nextCandleClose(now: number) {
   return Math.floor(now / intervalMs) * intervalMs + intervalMs;

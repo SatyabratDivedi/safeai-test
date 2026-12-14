@@ -1,3 +1,4 @@
+import { htfTrendPersistence } from "./types.ts";
 import type { Candle } from "./types.ts";
 
 function mean(values: number[]) {
@@ -15,8 +16,8 @@ function wilder(values: number[], period: number) {
     mean(values.slice(0, period)));
 }
 
-function adx(candles: Candle[], period = 14) {
-  if (candles.length < period * 2 + 1) return 0;
+function adxSeries(candles: Candle[], period = 14) {
+  if (candles.length < period * 2 + 1) return { current: 0, previous: 0 };
   const tr: number[] = [];
   const plusDm: number[] = [];
   const minusDm: number[] = [];
@@ -43,15 +44,39 @@ function adx(candles: Candle[], period = 14) {
     const minusDi = smoothTr > 0 ? (100 * smoothMinus) / smoothTr : 0;
     dx.push(plusDi + minusDi > 0 ? (100 * Math.abs(plusDi - minusDi)) / (plusDi + minusDi) : 0);
   }
-  return dx.length >= period ? wilder(dx, period) : 0;
+  if (dx.length < period) return { current: 0, previous: 0 };
+  let current = mean(dx.slice(0, period));
+  let previous = current;
+  for (let i = period; i < dx.length; i++) {
+    previous = current;
+    current = (current * (period - 1) + dx[i]) / period;
+  }
+  return { current, previous };
 }
 
-export function higherTimeframeTrend(candles: Candle[]) {
+export function higherTimeframeTrend(candles: Candle[], persistence = htfTrendPersistence) {
   const closes = candles.map(({ close }) => close);
   const close = closes.at(-1)!;
-  const ema50 = ema(closes, Math.min(50, closes.length)).at(-1)!;
-  const trend = close > ema50 ? "Bullish" : close < ema50 ? "Bearish" : "Neutral";
-  return { close, ema50, trend } as const;
+  const ema21 = ema(closes, Math.min(21, closes.length)).at(-1)!;
+  const ema50Series = ema(closes, Math.min(50, closes.length));
+  const ema50 = ema50Series.at(-1)!;
+  const window = Math.min(persistence, ema50Series.length);
+  let consecutiveAbove = 0;
+  for (let offset = 1; offset <= window; offset++) {
+    if (closes[closes.length - offset] > ema50Series[ema50Series.length - offset]) consecutiveAbove++;
+    else break;
+  }
+  let consecutiveBelow = 0;
+  for (let offset = 1; offset <= window; offset++) {
+    if (closes[closes.length - offset] < ema50Series[ema50Series.length - offset]) consecutiveBelow++;
+    else break;
+  }
+  const trend = consecutiveAbove >= persistence && ema21 > ema50
+    ? "Bullish"
+    : consecutiveBelow >= persistence && ema21 < ema50
+      ? "Bearish"
+      : "Neutral";
+  return { close, ema21, ema50, consecutiveAbove, consecutiveBelow, trend } as const;
 }
 
 export function indicators(candles: Candle[]) {
@@ -67,13 +92,16 @@ export function indicators(candles: Candle[]) {
   const trueRanges = candles.slice(1).map(({ high, low }, i) =>
     Math.max(high - low, Math.abs(high - closes[i]), Math.abs(low - closes[i])));
   const prior20 = candles.slice(-21, -1);
+  const adx = adxSeries(candles, 14);
   return {
     ema9: ema(closes, 9).at(-1)!, ema21: ema(closes, 21).at(-1)!, ema50: ema(closes, 50).at(-1)!,
     ema200: ema(closes, 200).at(-1)!,
     rsi14: loss === 0 ? (gain === 0 ? 50 : 100) : 100 - 100 / (1 + gain / loss),
     macd: { line, signal, histogram: line - signal },
     atr14: wilder(trueRanges, 14),
-    adx14: adx(candles, 14),
+    adx14: adx.current,
+    previousAdx14: adx.previous,
+    adxRising: adx.current > adx.previous,
     donchian20: {
       high: Math.max(...prior20.map(({ high }) => high)),
       low: Math.min(...prior20.map(({ low }) => low)),
