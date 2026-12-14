@@ -6,40 +6,40 @@ import { VStack } from "@astryxdesign/core/VStack";
 
 const criteria = [
   {
-    indicator: "EMA 9", purpose: "Short-term direction",
-    check: "Does price move back above the fast average or break below it?",
+    indicator: "4H EMA 50", purpose: "Higher-timeframe macro trend",
+    check: "LONG trades require 4H close above 4H EMA 50; SHORT trades require 4H close below 4H EMA 50.",
   },
   {
-    indicator: "EMA 21", purpose: "Trend confirmation",
-    check: "Does price also reclaim or break below the slower average?",
+    indicator: "Donchian 20 (1H)", purpose: "Breakout trigger",
+    check: "LONG requires 1H close above the prior 20-hour high; SHORT requires 1H close below the prior 20-hour low.",
   },
   {
-    indicator: "EMA 200", purpose: "Broader trend",
-    check: "Is price above or below the longer-term average?",
+    indicator: "EMA 9 / 21", purpose: "Short-term momentum alignment",
+    check: "EMA 9 must be above EMA 21 for LONG setups and below EMA 21 for SHORT setups.",
+  },
+  {
+    indicator: "ADX 14", purpose: "Chop & trend-strength filter",
+    check: "Requires ADX 14 ≥ 22 to avoid sideways range chop; values below 22 default to HOLD.",
   },
   {
     indicator: "RSI 14", purpose: "Momentum strength",
-    check: "LONG setups require 50 < RSI < 72. SHORT setups require 28 < RSI < 50.",
+    check: "LONG setups require 50 < RSI < 75. SHORT setups require 25 < RSI < 50.",
   },
   {
     indicator: "MACD", purpose: "Momentum direction",
-    check: "Look for bullish momentum for a LONG and bearish momentum for a SHORT.",
+    check: "Look for a positive histogram for a LONG and a negative histogram for a SHORT.",
   },
   {
     indicator: "ATR 14", purpose: "Volatility and stop distance",
-    check: "The stop must be within both 2× ATR and 1.5% of the risk calculation price.",
+    check: "Stops target ~1.5× ATR and must stay within 2× ATR, 2.2% of entry, and 25% of trade margin.",
   },
   {
-    indicator: "Volume", purpose: "Market participation",
-    check: "Did the latest closed candle trade more volume than average?",
-  },
-  {
-    indicator: "Volume SMA 20", purpose: "Volume baseline",
-    check: "Compare volume with the mean of the last 20 closed candles, including the latest.",
+    indicator: "Volume & SMA 20", purpose: "Breakout participation",
+    check: "Latest closed 1H candle volume must exceed the 20-bar Volume SMA.",
   },
   {
     indicator: "Open interest", purpose: "Futures positioning",
-    check: "Gemini considers the size of outstanding futures positions alongside price action.",
+    check: "Gemini considers the size of outstanding futures positions alongside breakout price action.",
   },
   {
     indicator: "Funding rate", purpose: "Cost of holding a position",
@@ -48,10 +48,6 @@ const criteria = [
   {
     indicator: "Liquidation heatmap", purpose: "Optional context",
     check: "MarginPad estimates where long and short liquidations are concentrated. Neither direction requires a price level to be reached or a heatmap to be available.",
-  },
-  {
-    indicator: "Price action", purpose: "Support and resistance",
-    check: "Look for support holding for a LONG or a rejection at resistance for a SHORT.",
   },
 ];
 
@@ -80,8 +76,8 @@ export const TradeCriteria = memo(function TradeCriteria() {
         ]} />
       </section>
       <Text type="supporting" color="secondary">
-        Gemini uses these inputs to suggest LONG, SHORT or HOLD. Before placing an order, TradePilot checks
-        the configured confidence threshold, a minimum 1.5× reward relative to risk and available margin.
+        Gemini uses these 1-hour and 4-hour inputs to suggest LONG, SHORT or HOLD. Before placing an order, TradePilot checks
+        the configured confidence threshold, a minimum 2.0× reward relative to risk and available margin.
       </Text>
     </VStack>
   );

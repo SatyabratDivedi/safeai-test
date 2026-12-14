@@ -1,5 +1,5 @@
 import { ema } from "./indicators.ts";
-import { intervalMs, type Candle, type Position, type Signal, type Symbol } from "./types.ts";
+import { intervalMs, strategyIntervalMs, type Candle, type Position, type Signal, type Symbol } from "./types.ts";
 
 // Both snapshots are ascending. Prefer the newer copy on overlap and
 // never draw a continuous chart across a gap in the feed.
@@ -49,7 +49,10 @@ export function structure(data: Candle[], visibleCount = data.length) {
 }
 
 export function currentDecision(symbol: Symbol, candle: Candle, signal?: Signal) {
-  if (signal?.symbol !== symbol || Date.parse(signal.candleClose) !== candle.start + intervalMs) return null;
+  if (signal?.symbol !== symbol) return null;
+  const signalClose = Date.parse(signal.candleClose);
+  const barClose = candle.start + intervalMs;
+  if (barClose < signalClose || barClose >= signalClose + strategyIntervalMs) return null;
   return signal.decision?.symbol === symbol ? signal.decision : null;
 }
 

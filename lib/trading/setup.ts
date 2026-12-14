@@ -1,3 +1,4 @@
+import { minRewardRisk } from "./types.ts";
 import type { Candle, Decision, OrderType, Symbol } from "./types.ts";
 
 export type TakeProfitTarget = {
@@ -109,7 +110,7 @@ export function createTradeSetup(
       if (slPrice >= todayHigh) {
         stopLossReason = `That is above today's high (${formatPrice(todayHigh)}) and the last lower high (${formatPrice(lastLowerHigh)}), so it sits a bit further from entry as you prefer.`;
       } else {
-        stopLossReason = `That sits above the recent 5-minute swing high (${formatPrice(lastLowerHigh)}) with a 1.5× ATR buffer for invalidation protection.`;
+        stopLossReason = `That sits above the recent 1-hour swing high (${formatPrice(lastLowerHigh)}) with a 1.5× ATR buffer for invalidation protection.`;
       }
     } else {
       const todayLow = Math.min(...candles.map((c) => c.low));
@@ -118,13 +119,13 @@ export function createTradeSetup(
       if (slPrice <= todayLow) {
         stopLossReason = `That is below today's low (${formatPrice(todayLow)}) and the last higher low (${formatPrice(lastHigherLow)}), so it sits a bit further from entry as you prefer.`;
       } else {
-        stopLossReason = `That sits below the recent 5-minute swing low (${formatPrice(lastHigherLow)}) with a 1.5× ATR buffer for invalidation protection.`;
+        stopLossReason = `That sits below the recent 1-hour swing low (${formatPrice(lastHigherLow)}) with a 1.5× ATR buffer for invalidation protection.`;
       }
     }
   } else {
     stopLossReason = isShort
-      ? "That is placed above recent 5-minute swing resistance with a 1.5× ATR buffer for invalidation protection."
-      : "That is placed below recent 5-minute swing support with a 1.5× ATR buffer for invalidation protection.";
+      ? "That is placed above recent 1-hour swing resistance with a 1.5× ATR buffer for invalidation protection."
+      : "That is placed below recent 1-hour swing support with a 1.5× ATR buffer for invalidation protection.";
   }
   const stopLossText = `Stop loss: ${formatPrice(slPrice)}. ${stopLossReason}`;
 
@@ -189,7 +190,7 @@ export function createTradeSetup(
   const targets = [tp1, tp2, tp3, tp4];
 
   const stopDistance = Math.abs(entry - slPrice);
-  const rewardRisk = stopDistance > 0 ? Math.round((primaryDelta / stopDistance) * 100) / 100 : 1.5;
+  const rewardRisk = stopDistance > 0 ? Math.round((primaryDelta / stopDistance) * 100) / 100 : minRewardRisk;
 
   const lines = [
     title,

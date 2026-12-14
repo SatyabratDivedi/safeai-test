@@ -1,6 +1,6 @@
 import type { Instrument } from "./bybit.ts";
 import { createTradeSetup, type SetupContext, type TradeSetup } from "./setup.ts";
-import { defaults, marginPercent, maxLossPercent } from "./types.ts";
+import { defaults, marginPercent, maxLossPercent, maxStopPercent, minRewardRisk } from "./types.ts";
 import type { Balance, Decision, Settings, Ticker } from "./types.ts";
 
 export type OrderPlan = {
@@ -70,11 +70,11 @@ export function orderPlan(decision: Decision, settings: Settings, quote: Ticker,
   if (estimatedLossPerUnit > worstEntry / settings.leverage * maxLossPercent / 100) {
     return "Estimated stop loss exceeds 25% of trade margin.";
   }
-  if (!(atr > 0) || stopDistance > Math.min(riskEntry * 0.015, atr * 2)) {
-    return "Stop distance exceeds the tighter of 1.5% and 2× ATR.";
+  if (!(atr > 0) || stopDistance > Math.min(riskEntry * maxStopPercent, atr * 2)) {
+    return "Stop distance exceeds the tighter of 2.2% and 2× ATR.";
   }
   const rewardRisk = Math.abs(tp - riskEntry) / stopDistance;
-  if (rewardRisk < 1.5) return "Recalculated reward-to-risk is below 1.5.";
+  if (rewardRisk < minRewardRisk) return "Recalculated reward-to-risk is below 2.0.";
   const marginCap = Math.min(balance.wallet, balance.equity) * marginPercent / 100;
   const available = (balance.available ?? 0) - reserved;
   if (!(marginCap > 0) || !(available > 0)) return "No usable isolated USDT margin is available.";

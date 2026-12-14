@@ -15,6 +15,45 @@ function wilder(values: number[], period: number) {
     mean(values.slice(0, period)));
 }
 
+function adx(candles: Candle[], period = 14) {
+  if (candles.length < period * 2 + 1) return 0;
+  const tr: number[] = [];
+  const plusDm: number[] = [];
+  const minusDm: number[] = [];
+  for (let i = 1; i < candles.length; i++) {
+    const { high, low } = candles[i];
+    const prev = candles[i - 1];
+    const up = high - prev.high;
+    const down = prev.low - low;
+    plusDm.push(up > down && up > 0 ? up : 0);
+    minusDm.push(down > up && down > 0 ? down : 0);
+    tr.push(Math.max(high - low, Math.abs(high - prev.close), Math.abs(low - prev.close)));
+  }
+  let smoothTr = tr.slice(0, period).reduce((sum, value) => sum + value, 0);
+  let smoothPlus = plusDm.slice(0, period).reduce((sum, value) => sum + value, 0);
+  let smoothMinus = minusDm.slice(0, period).reduce((sum, value) => sum + value, 0);
+  const dx: number[] = [];
+  for (let i = period - 1; i < tr.length; i++) {
+    if (i >= period) {
+      smoothTr = smoothTr - smoothTr / period + tr[i];
+      smoothPlus = smoothPlus - smoothPlus / period + plusDm[i];
+      smoothMinus = smoothMinus - smoothMinus / period + minusDm[i];
+    }
+    const plusDi = smoothTr > 0 ? (100 * smoothPlus) / smoothTr : 0;
+    const minusDi = smoothTr > 0 ? (100 * smoothMinus) / smoothTr : 0;
+    dx.push(plusDi + minusDi > 0 ? (100 * Math.abs(plusDi - minusDi)) / (plusDi + minusDi) : 0);
+  }
+  return dx.length >= period ? wilder(dx, period) : 0;
+}
+
+export function higherTimeframeTrend(candles: Candle[]) {
+  const closes = candles.map(({ close }) => close);
+  const close = closes.at(-1)!;
+  const ema50 = ema(closes, Math.min(50, closes.length)).at(-1)!;
+  const trend = close > ema50 ? "Bullish" : close < ema50 ? "Bearish" : "Neutral";
+  return { close, ema50, trend } as const;
+}
+
 export function indicators(candles: Candle[]) {
   const closes = candles.map(({ close }) => close);
   const changes = closes.slice(1).map((close, i) => close - closes[i]);
@@ -27,11 +66,18 @@ export function indicators(candles: Candle[]) {
   const signal = ema(macd, 9).at(-1)!;
   const trueRanges = candles.slice(1).map(({ high, low }, i) =>
     Math.max(high - low, Math.abs(high - closes[i]), Math.abs(low - closes[i])));
+  const prior20 = candles.slice(-21, -1);
   return {
-    ema9: ema(closes, 9).at(-1)!, ema21: ema(closes, 21).at(-1)!, ema200: ema(closes, 200).at(-1)!,
+    ema9: ema(closes, 9).at(-1)!, ema21: ema(closes, 21).at(-1)!, ema50: ema(closes, 50).at(-1)!,
+    ema200: ema(closes, 200).at(-1)!,
     rsi14: loss === 0 ? (gain === 0 ? 50 : 100) : 100 - 100 / (1 + gain / loss),
     macd: { line, signal, histogram: line - signal },
     atr14: wilder(trueRanges, 14),
+    adx14: adx(candles, 14),
+    donchian20: {
+      high: Math.max(...prior20.map(({ high }) => high)),
+      low: Math.min(...prior20.map(({ low }) => low)),
+    },
     volumeSma20: mean(candles.slice(-20).map(({ volume }) => volume)),
   };
 }

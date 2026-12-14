@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Prisma } from "../generated/prisma/client.ts";
-import { analyze, GeminiConfigError, indicators } from "./analysis.ts";
+import { analyze, GeminiConfigError, historySize, indicators } from "./analysis.ts";
 import { Bybit, BybitError, terminalOrders } from "./bybit.ts";
+import { chartIntervals, type ChartInterval } from "./chart-intervals.ts";
 import { tradingDatabase } from "./database.ts";
+import { higherTimeframeTrend } from "./indicators.ts";
 import { liquidationMap } from "./liquidation.ts";
 import { orderPlan } from "./risk.ts";
 import type { SetupContext } from "./setup.ts";
@@ -12,8 +14,11 @@ import {
   savePnl, savePnlCursor, saveSnapshot, stageOrder, transaction, unseal, updateOrder,
 } from "./store.ts";
 import type { Bot, Cycle, Database } from "./store.ts";
-import { intervalMs, nextCandleClose, settlementMs, symbols } from "./types.ts";
+import { intervalMs, nextStrategyClose, settlementMs, strategyIntervalMs, symbols } from "./types.ts";
 import type { Candle, Decision, Environment, Symbol } from "./types.ts";
+
+const strategyInterval = chartIntervals[1];
+const htfInterval = chartIntervals[2];
 
 const dispatchDeadlineMs = 120_000;
 const startWindowMs = 25_000;
@@ -60,12 +65,12 @@ async function withLock(name: string, work: (db: Database, signal: AbortSignal) 
 }
 
 export function eligibleClose(now: number) {
-  const close = Math.floor((now - settlementMs) / intervalMs) * intervalMs;
+  const close = Math.floor((now - settlementMs) / strategyIntervalMs) * strategyIntervalMs;
   return now - close <= startWindowMs ? close : null;
 }
 
 export function eligibleHeatmapStart(now: number) {
-  const start = nextCandleClose(now);
+  const start = nextStrategyClose(now);
   return start - now <= heatmapLeadMs ? start : null;
 }
 
@@ -90,10 +95,13 @@ export class HeatmapCaptures {
   }
 }
 
-async function settledCandles(exchange: Bybit, symbol: Symbol, closeAt: number) {
+async function settledCandles(
+  exchange: Bybit, symbol: Symbol, closeAt: number,
+  interval: ChartInterval = strategyInterval, count = historySize,
+) {
   for (let retry = 0; retry < 3; retry++) {
     try {
-      return await exchange.candles(symbol, closeAt);
+      return await exchange.candles(symbol, closeAt, count, interval);
     } catch (error) {
       if (retry === 2) throw error;
       await sleep(1_500 * (retry + 1));
@@ -103,15 +111,19 @@ async function settledCandles(exchange: Bybit, symbol: Symbol, closeAt: number) 
 }
 
 export async function analyzeMarket(exchange: Bybit, closeAt: number, symbol: Symbol, heatmaps?: HeatmapCaptures): Promise<Analysis> {
-  const [candles, allTickers, interest, funding, account] = await Promise.all([
-    settledCandles(exchange, symbol, closeAt), exchange.tickers(symbol),
+  const htfCloseAt = Math.floor(closeAt / htfInterval.ms) * htfInterval.ms;
+  const [candles, htfCandles, allTickers, interest, funding, account] = await Promise.all([
+    settledCandles(exchange, symbol, closeAt, strategyInterval),
+    settledCandles(exchange, symbol, htfCloseAt, htfInterval, 100),
+    exchange.tickers(symbol),
     exchange.openInterest(symbol, Date.now()), exchange.funding24h(symbol, closeAt), exchange.positions(symbol),
   ]);
   const quotes = allTickers.get(symbol);
   if (!quotes) throw new Error("Bybit ticker is missing.");
   const computed = indicators(candles);
+  const higherTimeframe4h = higherTimeframeTrend(htfCandles);
   const reference = heatmaps?.forClose(closeAt, symbol);
-  const snapshot = { candles: candles.slice(-100), indicators: computed, ...quotes,
+  const snapshot = { candles: candles.slice(-100), indicators: computed, higher_timeframe_4h: higherTimeframe4h, ...quotes,
     open_interest_sample: interest, funding_24h: funding, positions: account.positions,
     has_open_position: account.positions.length > 0, ...(reference ? { liquidation_reference: reference } : {}) };
   const decision = await analyze(symbol, { ...snapshot, candles: snapshot.candles.slice(-50) });
@@ -383,7 +395,7 @@ export async function runWorker(signal: AbortSignal) {
       if (close !== null) await runCycle(close, signal, heatmaps);
     }, () => {
       const now = Date.now();
-      return nextCandleClose(now - settlementMs) + settlementMs - now;
+      return nextStrategyClose(now - settlementMs) + settlementMs - now;
     }),
     // Optional data collection never delays the candle evaluation loop.
     heatmaps && repeat(async () => {
@@ -391,7 +403,7 @@ export async function runWorker(signal: AbortSignal) {
       if (closeAt !== null && (await bot()).running) await heatmaps.capture(closeAt);
     }, () => {
       const now = Date.now();
-      return nextCandleClose(now + heatmapLeadMs) - heatmapLeadMs - now;
+      return nextStrategyClose(now + heatmapLeadMs) - heatmapLeadMs - now;
     }),
   ]);
 }

@@ -17,6 +17,7 @@ const rows = [
   { key: "ema21", label: "EMA 21" },
   { key: "ema200", label: "EMA 200" },
   { key: "rsi14", label: "RSI" },
+  { key: "adx14", label: "ADX 14" },
   { key: "histogram", label: "MACD histogram" },
   { key: "atr14", label: "ATR" },
   { key: "volume", label: "Current volume" },
@@ -41,7 +42,7 @@ function cell(key: keyof MarketOverview, market?: MarketOverview) {
     </HStack>;
   }
   if (key === "volumeRatio") return ratio.format(value) + "×";
-  if (key === "volume" || key === "volumeSma20" || key === "rsi14") return money(value);
+  if (key === "volume" || key === "volumeSma20" || key === "rsi14" || key === "adx14") return money(value);
   const number = market.close < 100 && key !== "close" ? precise.format(value) : money(value);
   return key === "histogram" ? number : "$" + number;
 }
@@ -120,8 +121,8 @@ export function LiveMarketOverview({ snapshot, failed }: ReturnType<typeof useMa
       </section>
       {failed && <Text type="supporting" color="secondary" role="status">Some markets are unavailable. Retrying automatically.</Text>}
       <Text type="supporting" color="secondary">
-        Trend compares the close with all three EMAs. Watch labels also require matching RSI, MACD and above-average volume.
-        See Current signals for Gemini’s decisions.
+        Trend compares the close with all three EMAs. Watch labels require a 20-bar breakout, ADX ≥ 22, matching RSI, MACD and above-average volume.
+        See Current signals for Gemini’s 1h + 4h decisions.
       </Text>
     </VStack>
   );

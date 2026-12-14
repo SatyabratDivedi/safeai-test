@@ -21,7 +21,7 @@ import { MarketChart } from "../components/trading/market-chart";
 import { Countdown, StatusArt } from "../components/trading/status-art";
 import { LiveMarketOverview, useMarketOverview } from "../components/trading/market-overview";
 import { TradeCriteria } from "../components/trading/trade-criteria";
-import { defaults, marginPercent, maxLossPercent, nextCandleClose } from "../lib/trading/types";
+import { defaults, marginPercent, maxLossPercent, minRewardRisk, nextStrategyClose } from "../lib/trading/types";
 import type { Dashboard } from "../lib/trading/types";
 
 const navigation = [
@@ -121,7 +121,7 @@ export default function TradingDashboard() {
   const snapshot = data?.snapshot;
   const stale = Boolean(snapshot && now - snapshot.updatedAt > 45_000);
   const marketData = stale ? undefined : snapshot?.assets;
-  const seconds = now ? Math.ceil((nextCandleClose(now) - now) / 1000) : null;
+  const seconds = now ? Math.ceil((nextStrategyClose(now) - now) / 1000) : null;
   const countdown = seconds == null ? "—" :
     `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
   const banner = notice || (networkError ? "Dashboard connection interrupted." : data?.error) ||
@@ -158,7 +158,7 @@ export default function TradingDashboard() {
         <header id="overview" className="trade-heading">
           <VStack gap={2}>
             <Heading level={1} className="trade-title">Trading overview</Heading>
-            <Text color="secondary" className="trade-subtitle">Bybit UTA · USDT perpetuals · 5m AI strategy</Text>
+            <Text color="secondary" className="trade-subtitle">Bybit UTA · USDT perpetuals · 1h AI breakout strategy</Text>
           </VStack>
           <Button label={running ? "Pause bot" : "Start bot"} variant={running ? "destructive" : "primary"}
             icon={running ? <Pause size={16} /> : <Play size={16} />} isLoading={busy}
@@ -186,7 +186,7 @@ export default function TradingDashboard() {
           <VStack gap={2}>
             <HStack gap={2} align="center" className="trade-summary-label"><Clock3 size={16} aria-hidden /> Next candle close</HStack>
             <Countdown time={countdown} />
-            <Text type="supporting" color="secondary">{now ? `${localTime(nextCandleClose(now))} local · +3s settlement` : "5-minute interval"}</Text>
+            <Text type="supporting" color="secondary">{now ? `${localTime(nextStrategyClose(now))} local · +3s settlement` : "1-hour interval"}</Text>
           </VStack>
           <VStack gap={2}>
             <HStack gap={2} align="center" className="trade-summary-label"><Wallet size={16} aria-hidden /> Account equity</HStack>
@@ -225,7 +225,7 @@ export default function TradingDashboard() {
                 <dt>Margin per trade</dt><dd>{marginPercent}% of balance</dd>
                 <dt>Loss limit per trade</dt><dd>{maxLossPercent}% of margin</dd>
                 <dt>Minimum AI confidence</dt><dd>{settings.minConfidence}%</dd>
-                <dt>Minimum reward-to-risk</dt><dd>1.5 : 1</dd>
+                <dt>Minimum reward-to-risk</dt><dd>{minRewardRisk} : 1</dd>
               </dl>
               <HStack gap={2} align="center" className="trade-exchange">
                 <Link2 size={15} aria-hidden />

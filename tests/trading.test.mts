@@ -6,19 +6,19 @@ import { liquidationMap } from "../lib/trading/liquidation.ts";
 import { orderPlan, validSettings } from "../lib/trading/risk.ts";
 import { Bybit, BybitError } from "../lib/trading/bybit.ts";
 import type { Instrument } from "../lib/trading/bybit.ts";
-import { defaults, intervalMs } from "../lib/trading/types.ts";
+import { defaults, intervalMs, strategyIntervalMs } from "../lib/trading/types.ts";
 import type { Decision } from "../lib/trading/types.ts";
 import { analyzeMarket, eligibleClose, eligibleHeatmapStart, HeatmapCaptures } from "../lib/trading/worker.ts";
 
-const closeAt = 300 * intervalMs;
+const closeAt = 300 * strategyIntervalMs;
 const rows = Array.from({ length: 301 }, (_, i) =>
-  [(closeAt - i * intervalMs).toString(), "100", "101", "99", "100", "10"]);
+  [(closeAt - i * strategyIntervalMs).toString(), "100", "101", "99", "100", "10"]);
 
 test("the scheduler waits three seconds and does not process late closes", () => {
   assert.equal(eligibleClose(closeAt + 2_999), null);
   assert.equal(eligibleClose(closeAt + 3_000), closeAt);
   assert.equal(eligibleClose(closeAt + 26_000), null);
-  assert.equal(eligibleClose(closeAt + intervalMs + 3_000), closeAt + intervalMs);
+  assert.equal(eligibleClose(closeAt + strategyIntervalMs + 3_000), closeAt + strategyIntervalMs);
 });
 
 test("the worker opens its heatmap capture window 15 seconds before the candle closes", () => {
@@ -29,14 +29,16 @@ test("the worker opens its heatmap capture window 15 seconds before the candle c
 });
 
 test("analysis excludes the active candle and validates continuity before calculating indicators", () => {
-  const candles = closedCandles(rows, closeAt);
+  const candles = closedCandles(rows, closeAt, 200, strategyIntervalMs);
   assert.equal(candles.length, 300);
-  assert.equal(candles.at(-1)?.start, closeAt - intervalMs);
+  assert.equal(candles.at(-1)?.start, closeAt - strategyIntervalMs);
   assert.deepEqual(indicators(candles), {
-    ema9: 100, ema21: 100, ema200: 100, rsi14: 50, atr14: 2, macd: { line: 0, signal: 0, histogram: 0 }, volumeSma20: 10,
+    ema9: 100, ema21: 100, ema50: 100, ema200: 100, rsi14: 50, atr14: 2, adx14: 0,
+    donchian20: { high: 101, low: 99 },
+    macd: { line: 0, signal: 0, histogram: 0 }, volumeSma20: 10,
   });
-  assert.throws(() => closedCandles(rows.filter((_, i) => i !== 4), closeAt), /complete series/);
-  assert.throws(() => closedCandles(rows.slice(0, 101), closeAt), /complete series/);
+  assert.throws(() => closedCandles(rows.filter((_, i) => i !== 4), closeAt, 200, strategyIntervalMs), /complete series/);
+  assert.throws(() => closedCandles(rows.slice(0, 101), closeAt, 200, strategyIntervalMs), /complete series/);
 });
 
 const decision: Decision = {
@@ -110,7 +112,7 @@ test("the worker evaluates scalps with distant peaks, missing data or a failed r
   process.env = { ...previous, GEMINI_API_KEY: "test", GEMINI_MODEL: "example-flash" };
   t.after(() => { process.env = previous; });
   const exchange = new Bybit("testnet", { key: "test", secret: "test" });
-  t.mock.method(exchange, "candles", async () => closedCandles(rows, closeAt));
+  t.mock.method(exchange, "candles", async () => closedCandles(rows, closeAt, 200, strategyIntervalMs));
   t.mock.method(exchange, "tickers", async () => new Map([["BTCUSDT", quote]]));
   t.mock.method(exchange, "positions", async () => ({ positions: [] }));
   t.mock.method(exchange, "funding24h", async () => ({ rate: 0, settlements: 3 }));
@@ -138,7 +140,7 @@ test("the worker evaluates scalps with distant peaks, missing data or a failed r
     assert.deepEqual(result.decision, reply);
     assert.deepEqual(result.snapshot.liquidation_reference, input);
   };
-  await run(closeAt - intervalMs);
+  await run(closeAt - strategyIntervalMs);
   assert.equal(input, undefined);
   await heatmaps.capture(closeAt);
   now = closeAt + 3_000;
@@ -152,11 +154,11 @@ test("the worker evaluates scalps with distant peaks, missing data or a failed r
     reasoning: "Volume is below average." };
   await run(closeAt);
   fail = true;
-  now = closeAt + intervalMs - 15_000;
-  await heatmaps.capture(closeAt + intervalMs);
-  now = closeAt + intervalMs + 3_000;
+  now = closeAt + strategyIntervalMs - 15_000;
+  await heatmaps.capture(closeAt + strategyIntervalMs);
+  now = closeAt + strategyIntervalMs + 3_000;
   reply = decision;
-  await run(closeAt + intervalMs);
+  await run(closeAt + strategyIntervalMs);
   assert.equal(input, undefined);
 });
 
@@ -351,7 +353,8 @@ test("limit orders are sized below the wallet risk cap and only use available is
   if (typeof lowerEquity === "string") assert.fail(lowerEquity);
   assert.equal(lowerEquity.params.qty, "5.000");
   assert.match(String(orderPlan(decision, defaults, quote, 1, wallet, { ...instrument, maxLeverage: 9 }, 0)), /maximum/);
-  assert.ok(plan.rewardRisk >= 1.5);
+  assert.ok(plan.rewardRisk >= 2);
+  assert.match(String(orderPlan({ ...decision, take_profit: 101.8, stop_loss: 99 }, defaults, quote, 1, wallet, instrument, 0)), /below 2\.0/);
   const restricted = orderPlan(decision, defaults, quote, 1, { ...wallet, available: 50 }, instrument, 48);
   if (typeof restricted === "string") assert.fail(restricted);
   assert.ok(restricted.reservedMargin <= 2);

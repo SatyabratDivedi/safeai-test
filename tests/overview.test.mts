@@ -6,15 +6,23 @@ import { marketOverview } from "../lib/trading/overview.ts";
 import { intervalMs, settlementMs, symbols } from "../lib/trading/types.ts";
 
 function history(direction: number, volume: number) {
+  let price = 100;
   return Array.from({ length: 300 }, (_, i) => {
-    const close = 100 + direction * (i === 299 ? 4 : i % 2);
-    return { start: i * intervalMs, open: close, high: close + 1, low: close - 1,
-      close, volume: i === 299 ? volume : 10 };
+    if (direction !== 0 && i >= 220) {
+      price += direction * (i % 3 === 0 ? -0.35 : 0.3);
+    }
+    const close = i === 299 && direction !== 0 ? price + direction * 1 : price;
+    return {
+      start: i * intervalMs, open: close, high: close + 0.5, low: close - 0.5,
+      close, volume: i === 299 ? volume : 10,
+    };
   });
 }
 
-test("overview requires above-average volume for directional watch labels", () => {
-  assert.equal(marketOverview(history(1, 11)).assessment, "Watch for LONG");
+test("overview requires breakout, trend strength (ADX), and above-average volume for directional watch labels", () => {
+  const bull = marketOverview(history(1, 11));
+  assert.ok(bull.adx14 >= 22);
+  assert.equal(bull.assessment, "Watch for LONG");
   assert.equal(marketOverview(history(-1, 11)).assessment, "Watch for SHORT");
   const low = marketOverview(history(-1, 10));
   assert.equal(low.trend, "Bearish");
@@ -22,8 +30,12 @@ test("overview requires above-average volume for directional watch labels", () =
   assert.equal(low.assessment, "HOLD");
   const flat = marketOverview(history(0, 0).map(c => ({ ...c, volume: 0 })));
   assert.equal(flat.volumeRatio, null);
+  assert.equal(flat.adx14, 0);
   assert.equal(flat.trend, "Mixed");
   assert.equal(flat.assessment, "HOLD");
+  // Higher-timeframe 4H conflict must veto directional watch labels
+  assert.equal(marketOverview(history(1, 11), history(-1, 11)).assessment, "HOLD");
+  assert.equal(marketOverview(history(-1, 11), history(1, 11)).assessment, "HOLD");
 });
 
 test("public overview shares requests and refreshes after the next candle settles", async (t) => {

@@ -1,5 +1,6 @@
 export const symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT"] as const;
 export const intervalMs = 300_000;
+export const strategyIntervalMs = 3_600_000;
 export const settlementMs = 3_000;
 
 export type Symbol = (typeof symbols)[number];
@@ -47,10 +48,16 @@ export type Dashboard = {
 
 export const marginPercent = 10;
 export const maxLossPercent = 25;
+export const minRewardRisk = 2;
+export const maxStopPercent = 0.022;
 export const defaults: Settings = {
   environment: "testnet", leverage: 10, riskPercent: marginPercent * maxLossPercent / 100, minConfidence: 75, orderType: "Limit",
 };
 
 export function nextCandleClose(now: number) {
   return Math.floor(now / intervalMs) * intervalMs + intervalMs;
+}
+
+export function nextStrategyClose(now: number) {
+  return Math.floor(now / strategyIntervalMs) * strategyIntervalMs + strategyIntervalMs;
 }

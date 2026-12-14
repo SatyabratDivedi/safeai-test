@@ -3,6 +3,7 @@ import { isIPv4 } from "node:net";
 import { NextRequest, NextResponse } from "next/server";
 import { geminiConfig, GeminiConfigError, indicators } from "../../../lib/trading/analysis.ts";
 import { Bybit, BybitError } from "../../../lib/trading/bybit.ts";
+import { chartIntervals } from "../../../lib/trading/chart-intervals.ts";
 import { tradingDatabase } from "../../../lib/trading/database.ts";
 import { orderPlan, validSettings } from "../../../lib/trading/risk.ts";
 import {
@@ -221,11 +222,12 @@ async function takeTrade(rawSymbol: unknown) {
   }
 
   const closeAt = currentSignal.candleClose.getTime();
+  const strategyInterval = chartIntervals[1];
   const [instrument, balance, allTickers, candles] = await Promise.all([
     exchange.instrument(symbol),
     exchange.balance(true),
     exchange.tickers(symbol),
-    exchange.candles(symbol, closeAt),
+    exchange.candles(symbol, closeAt, undefined, strategyInterval),
   ]);
   const quote = allTickers.get(symbol);
   if (!quote) throw new RequestError("Market quote is missing.", 502);
