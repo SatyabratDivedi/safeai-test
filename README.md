@@ -1,14 +1,14 @@
 # TradePilot
 
-TradePilot is a Next.js dashboard and Node.js worker for Bybit USDT perpetuals. It monitors BTCUSDT, ETHUSDT, and SOLUSDT, shows the latest AI signal for each market, and tracks filled entries and realized PnL in PostgreSQL.
+TradePilot is a Next.js dashboard and Node.js worker for Bybit USDT perpetuals. It monitors BTCUSDT, ETHUSDT, and SOLUSDT, shows the latest AI signal for each market, and tracks filled entries and realized PnL in Supabase PostgreSQL through Prisma.
 
 ## Run locally
 
-Use Node.js 22.13 or later. Install dependencies with `npm ci`. Add these values to `.env.local` for both the dashboard and worker.
+Use Node.js 22.13 or later. Run `npm ci` to install dependencies and generate Prisma Client. Add these values to `.env.local` for the dashboard, worker, and Prisma Migrate.
 
 | Variable | Value |
 | --- | --- |
-| `DATABASE_URL` | PostgreSQL connection string. For Supabase, use the direct endpoint or session pooler because the worker uses session advisory locks. |
+| `DATABASE_URL` | Supabase PostgreSQL connection string from **Connect → Direct connection** or **Session pooler** (port 5432). The worker uses session advisory locks. |
 | `TRADING_ENCRYPTION_KEY` | Base64-encoded 32-byte key. Generate it with `openssl rand -base64 32` and keep it stable across restarts. |
 | `TRADING_ADMIN_PASSWORD` | A strong dashboard password of at least 24 characters. Generate one with `openssl rand -hex 24`. |
 | `GEMINI_API_KEY` | Required Gemini API key from Google AI Studio. |
@@ -18,7 +18,9 @@ Use Node.js 22.13 or later. Install dependencies with `npm ci`. Add these values
 
 Run `npm run trading:migrate` once for the database. In separate terminals run `npm run dev` and `npm run trading:worker`. Open [TradePilot](http://localhost:3000), sign in, and open **Trading settings**. Choose Testnet and save a Bybit HMAC UTA key limited to derivatives **Order** and **Position** permissions. In Bybit, enable isolated margin and one-way positions, and keep auto-add margin off for the tracked markets. Then select **Start bot**. The dashboard and continuously running worker are separate processes and share the same database. Use `npm run build` and `npm start` for a production web process.
 
-For an existing installation, stop the worker and run `npm run trading:migrate` before restarting the updated dashboard and worker.
+For an existing installation, stop the worker and run `npm run trading:migrate` before restarting the updated dashboard and worker. On the first run against a database created with the previous SQL setup, the command updates the existing `tradepilot` schema in place and records the Prisma baseline. Subsequent runs deploy pending Prisma migrations.
+
+The database models are in [prisma/schema.prisma](prisma/schema.prisma). After changing the models, regenerate the client with `npx prisma generate`.
 
 Restart the dashboard and worker after changing Gemini environment variables.
 
@@ -26,6 +28,7 @@ In **Trading settings → API key permissions**, use **Check dashboard IP** befo
 
 ## Execution behavior
 
+- Keep the worker running across candle boundaries. It stores pre-open snapshots in memory, so a restart clears them. For example, a worker started at 14:07 can capture the 14:10 candle at 14:09:45. At 14:10, **Warming up** means that snapshot is ready for evaluation at 14:15. A missed capture or a feed error appears separately. The worker retries temporary network and server failures up to twice before the candle opens.
 - The worker starts evaluations three seconds after each five-minute candle close. **Current signals** shows **Processing** while analysis runs and replaces each market’s result on the next cycle. The worker fetches up to 300 closed candles for indicator warmup and sends the latest 50 to the model. The model receives the current funding rate and the sum of funding rates settled over the previous 24 hours.
 - The worker reads estimated short-liquidation clusters across exchanges from MarginPad 15 seconds before each five-minute candle opens. It watches the strongest short cluster within 6% above the prior Bybit close when it is the only cluster in range or at least twice the median of the other clusters in range. [MarginPad free heatmap API](https://marginpad.io/free-crypto-api/)
 - With a prior close at 100 and a qualifying level at 105, the worker considers a short if the next Bybit candle reaches 105 and closes back below it. Take profit targets the pre-sweep close, and the stop goes a quarter of an ATR above the sweep high. The model confidence threshold and normal order risk checks still apply. A fresh snapshot with no qualifying level allows ordinary momentum analysis. If a snapshot is missing, stale, or invalid, the worker skips entries for that market until it can evaluate a complete candle with a fresh pre-open snapshot.

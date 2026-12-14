@@ -1,16 +1,17 @@
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { PoolClient } from "pg";
+import type { Prisma } from "../generated/prisma/client.ts";
 import { analyze, GeminiConfigError, indicators } from "./analysis.ts";
 import { Bybit, BybitError, terminalOrders } from "./bybit.ts";
+import { tradingDatabase } from "./database.ts";
 import { applyLiquidationSetup, belowLiquidationLevel, findLiquidationSetup, liquidationProfile } from "./liquidation.ts";
 import type { LiquidationProfile, LiquidationSetup } from "./liquidation.ts";
 import { orderPlan } from "./risk.ts";
 import {
-  accounts, bot, claimCycle, heartbeat, pendingOrders, pnlCursor, pool, recordSignal, saveFilledEvaluation,
+  accounts, bot, claimCycle, heartbeat, pendingOrders, pnlCursor, recordSignal, saveFilledEvaluation,
   savePnl, savePnlCursor, saveSnapshot, stageOrder, transaction, unseal, updateOrder,
 } from "./store.ts";
-import type { Bot, Cycle } from "./store.ts";
+import type { Bot, Cycle, Database } from "./store.ts";
 import { intervalMs, nextCandleClose, settlementMs, symbols } from "./types.ts";
 import type { Candle, Decision, Environment, Symbol } from "./types.ts";
 
@@ -19,8 +20,10 @@ const startWindowMs = 25_000;
 const heatmapLeadMs = 15_000;
 const dayMs = 86_400_000;
 const rejectedCodes = new Set([10001, 10003, 10004, 10005, 110001, 110003, 110004, 110007, 110012, 110017, 110094]);
-type Analysis = { decision: Decision; atr: number; hadPosition: boolean; snapshot: object; liquidation: LiquidationSetup | null };
-type HeatmapCaptures = Map<Symbol, { sweepStart: number } & ({ profile: LiquidationProfile } | { error: string })>;
+type Analysis = {
+  decision: Decision; atr: number; hadPosition: boolean; snapshot: Prisma.InputJsonObject; liquidation: LiquidationSetup | null;
+};
+type HeatmapCapture = { profile: LiquidationProfile } | { error: string };
 
 function detail(error: unknown) {
   if (!(error instanceof Error)) return "Unexpected server error.";
@@ -31,24 +34,28 @@ function detail(error: unknown) {
     ? error.message : "Upstream data or trading storage is unavailable.";
 }
 
-async function withLock(name: string, work: (db: PoolClient) => Promise<void>) {
-  const db = await pool().connect();
+async function withLock(name: string, work: (db: Database, signal: AbortSignal) => Promise<void>) {
+  const { client, pool } = tradingDatabase();
+  // The lock stays on this session while Prisma commits each database operation independently.
+  const connection = await pool.connect();
+  const stop = new AbortController();
+  const onError = (error: Error) => stop.abort(error);
+  connection.on("error", onError);
+  let discard = true;
   try {
-    const { rows } = await db.query<{ acquired: boolean }>(
+    const { rows } = await connection.query<{ acquired: boolean }>(
       "SELECT pg_try_advisory_lock(hashtext($1)) AS acquired", [`tradepilot:${name}`]);
-    if (!rows[0].acquired) {
-      db.release();
-      return;
+    if (rows[0].acquired) {
+      try {
+        await work(client, stop.signal);
+      } finally {
+        await connection.query("SELECT pg_advisory_unlock(hashtext($1))", [`tradepilot:${name}`]);
+      }
     }
-    try {
-      await work(db);
-    } finally {
-      await db.query("SELECT pg_advisory_unlock(hashtext($1))", [`tradepilot:${name}`]);
-    }
-    db.release();
-  } catch (error) {
-    db.release(true);
-    throw error;
+    discard = false;
+  } finally {
+    connection.off("error", onError);
+    connection.release(discard);
   }
 }
 
@@ -62,15 +69,39 @@ export function eligibleHeatmapStart(now: number) {
   return start - now <= heatmapLeadMs ? start : null;
 }
 
-async function captureHeatmaps(heatmaps: HeatmapCaptures, sweepStart: number) {
-  if (!(await bot()).running) return;
-  await Promise.all(symbols.map(async (symbol) => {
-    try {
-      heatmaps.set(symbol, { sweepStart, profile: await liquidationProfile(symbol, sweepStart) });
-    } catch (error) {
-      heatmaps.set(symbol, { sweepStart, error: detail(error) });
+export class HeatmapCaptures {
+  private readonly byStart = new Map<number, Map<Symbol, HeatmapCapture>>();
+
+  async capture(sweepStart: number) {
+    // The next candle's capture runs before the current candle is evaluated.
+    for (const start of this.byStart.keys()) {
+      if (start < sweepStart - intervalMs) this.byStart.delete(start);
     }
-  }));
+    const captures = new Map<Symbol, HeatmapCapture>();
+    await Promise.all(symbols.map(async (symbol) => {
+      try {
+        captures.set(symbol, { profile: await liquidationProfile(symbol, sweepStart) });
+      } catch (error) {
+        captures.set(symbol, { error: detail(error) });
+      }
+    }));
+    this.byStart.set(sweepStart, captures);
+  }
+
+  forClose(closeAt: number, symbol: Symbol) {
+    return this.byStart.get(closeAt - intervalMs)?.get(symbol);
+  }
+
+  missingSnapshotStatus(closeAt: number, symbol: Symbol) {
+    const next = this.byStart.get(closeAt)?.get(symbol);
+    if (next && "profile" in next) {
+      return { status: "Warming up", detail: "MarginPad snapshot ready for the next five-minute close. Keep the worker running." };
+    }
+    if (next) {
+      return { status: "Skipped", detail: `No pre-open snapshot for this candle. The next capture also failed. ${next.error}` };
+    }
+    return { status: "Skipped", detail: "No pre-open MarginPad snapshot. Keep the worker running through a full five-minute candle." };
+  }
 }
 
 async function settledCandles(exchange: Bybit, symbol: Symbol, closeAt: number) {
@@ -85,13 +116,14 @@ async function settledCandles(exchange: Bybit, symbol: Symbol, closeAt: number) 
   throw new Error("Bybit closed candle retry limit reached.");
 }
 
-async function evaluate(db: PoolClient, exchange: Bybit, cycle: Cycle, symbol: Symbol, heatmaps?: HeatmapCaptures): Promise<Analysis | null> {
+async function evaluate(db: Database, exchange: Bybit, cycle: Cycle, symbol: Symbol, heatmaps?: HeatmapCaptures): Promise<Analysis | null> {
   try {
     let heatmap: LiquidationProfile | undefined;
     if (heatmaps) {
-      const captured = heatmaps.get(symbol);
-      if (captured?.sweepStart !== cycle.closeAt - intervalMs) {
-        await recordSignal(db, cycle, symbol, "Skipped", "Waiting for a candle with a pre-open MarginPad heatmap snapshot.");
+      const captured = heatmaps.forClose(cycle.closeAt, symbol);
+      if (!captured) {
+        const { status, detail: reason } = heatmaps.missingSnapshotStatus(cycle.closeAt, symbol);
+        await recordSignal(db, cycle, symbol, status, reason);
         return null;
       }
       if ("error" in captured) throw new Error(captured.error);
@@ -118,8 +150,8 @@ async function evaluate(db: PoolClient, exchange: Bybit, cycle: Cycle, symbol: S
   }
 }
 
-async function execute(db: PoolClient, exchange: Bybit, cycle: Cycle, config: Bot, analysis: Analysis,
-  reserved: number, signal?: AbortSignal) {
+async function execute(db: Database, exchange: Bybit, cycle: Cycle, config: Bot, analysis: Analysis,
+  reserved: number, signal: AbortSignal) {
   const { decision, atr, hadPosition, snapshot, liquidation } = analysis;
   const { symbol } = decision;
   const log = (status: string, reason: string) => recordSignal(db, cycle, symbol, status, reason);
@@ -129,7 +161,7 @@ async function execute(db: PoolClient, exchange: Bybit, cycle: Cycle, config: Bo
     await log("Hold", decision.reasoning);
     return 0;
   }
-  if (signal?.aborted) return skip("The worker is shutting down.");
+  if (signal.aborted) return skip("The worker can no longer submit orders.");
   if (hadPosition) return skip("The pair already had an open position.");
   if (decision.confidence < config.minConfidence) return skip("Confidence is below the configured threshold.");
   if (expired()) return skip("The candle execution window has closed.");
@@ -166,7 +198,7 @@ async function execute(db: PoolClient, exchange: Bybit, cycle: Cycle, config: Bo
   if (typeof plan === "string") return skip(plan);
 
   const active = await bot(db);
-  if (!active.running || active.generation !== config.generation || expired() || signal?.aborted) {
+  if (!active.running || active.generation !== config.generation || expired() || signal.aborted) {
     return skip("The bot was paused, settings changed, or the worker stopped.");
   }
   try {
@@ -182,14 +214,14 @@ async function execute(db: PoolClient, exchange: Bybit, cycle: Cycle, config: Bo
 
   const linkId = "tp-" + createHash("sha256")
     .update(`${cycle.environment}:${cycle.accountId}:${symbol}:${cycle.closeAt}`).digest("hex").slice(0, 30);
-  await stageOrder(db, cycle, symbol, linkId, plan, { generation: config.generation, decision, snapshot });
-  return transaction(async () => {
-    const latest = await bot(db, true);
+  await stageOrder(cycle, symbol, linkId, plan, { generation: config.generation, decision, snapshot });
+  return transaction(async (tx) => {
+    const latest = await bot(tx, true);
     const record = async (status: string, orderStatus: string, reason: string, settled: boolean, orderId?: string) => {
-      await updateOrder(db, linkId, orderStatus, settled, orderId);
-      await log(status, reason);
+      await updateOrder(tx, linkId, orderStatus, settled, orderId);
+      await recordSignal(tx, cycle, symbol, status, reason);
     };
-    if (!latest.running || latest.generation !== config.generation || expired() || signal?.aborted ||
+    if (!latest.running || latest.generation !== config.generation || expired() || signal.aborted ||
       Date.now() - quoteStartedAt > 12_000) {
       await record("Skipped", "Skipped", "The bot was paused, settings changed, or the quote expired.", true);
       return 0;
@@ -205,11 +237,12 @@ async function execute(db: PoolClient, exchange: Bybit, cycle: Cycle, config: Bo
     }
     await record("Submitted", "Acknowledged", "Bybit accepted the request. Waiting for fill confirmation.", false, orderId);
     return plan.reservedMargin;
-  }, db);
+  });
 }
 
 export async function runCycle(closeAt: number, signal?: AbortSignal, heatmaps?: HeatmapCaptures) {
-  await withLock("cycle", async (db) => {
+  await withLock("cycle", async (db, lockSignal) => {
+    const cycleSignal = signal ? AbortSignal.any([signal, lockSignal]) : lockSignal;
     const config = await bot(db);
     if (Date.now() - closeAt > startWindowMs || !config.running || !config.startedAt || config.startedAt.getTime() > closeAt) return;
     const account = (await accounts(db)).find((item) => item.environment === config.environment);
@@ -230,7 +263,7 @@ export async function runCycle(closeAt: number, signal?: AbortSignal, heatmaps?:
     for (const result of decisions) {
       if (!result) continue;
       try {
-        reserved += await execute(db, exchange, cycle, config, result, reserved, signal);
+        reserved += await execute(db, exchange, cycle, config, result, reserved, cycleSignal);
       } catch (error) {
         await recordSignal(db, cycle, result.decision.symbol, "Error", detail(error));
       }
@@ -288,7 +321,7 @@ async function refreshDashboard() {
   });
 }
 
-async function reconcile(db: PoolClient, exchange: Bybit, accountId: string) {
+async function reconcile(db: Database, exchange: Bybit, accountId: string) {
   const { environment } = exchange;
   for (const pending of await pendingOrders(db, environment, accountId)) {
     const cycle = { environment, accountId, closeAt: pending.candleClose.getTime() };
@@ -307,12 +340,12 @@ async function reconcile(db: PoolClient, exchange: Bybit, accountId: string) {
     const settled = terminalOrders.has(order.orderStatus);
     const filled = Number(order.cumExecQty) > 0;
     const reason = filled ? `Bybit filled ${order.cumExecQty} at ${order.avgPrice}.` : `Bybit order status: ${order.orderStatus}.`;
-    await transaction(async () => {
-      if (filled) await saveFilledEvaluation(db, pending.linkId, reason);
-      await updateOrder(db, pending.linkId, order.orderStatus, settled, order.orderId, order.cumExecQty, order.avgPrice);
+    await transaction(async (tx) => {
+      if (filled) await saveFilledEvaluation(tx, pending.linkId, reason);
+      await updateOrder(tx, pending.linkId, order.orderStatus, settled, order.orderId, order.cumExecQty, order.avgPrice);
       const status = filled ? (settled ? "Executed" : "Partially filled") : (settled ? "Unfilled" : "Working");
-      await recordSignal(db, cycle, pending.symbol, status, reason);
-    }, db);
+      await recordSignal(tx, cycle, pending.symbol, status, reason);
+    });
   }
 }
 
@@ -350,7 +383,7 @@ async function syncPnl() {
 }
 
 export async function runWorker(signal: AbortSignal) {
-  const heatmaps: HeatmapCaptures | undefined = process.env.TRADING_LIQUIDATION_HEATMAP === "false" ? undefined : new Map();
+  const heatmaps = process.env.TRADING_LIQUIDATION_HEATMAP === "false" ? undefined : new HeatmapCaptures();
   async function repeat(task: () => Promise<void>, delay: () => number) {
     while (!signal.aborted) {
       try {
@@ -370,7 +403,7 @@ export async function runWorker(signal: AbortSignal) {
       const close = eligibleClose(now);
       if (close !== null) await runCycle(close, signal, heatmaps);
       const sweepStart = eligibleHeatmapStart(now);
-      if (heatmaps && sweepStart !== null && !signal.aborted) await captureHeatmaps(heatmaps, sweepStart);
+      if (heatmaps && sweepStart !== null && !signal.aborted && (await bot()).running) await heatmaps.capture(sweepStart);
     }, () => {
       const now = Date.now();
       const nextEvaluation = nextCandleClose(now - settlementMs) + settlementMs;

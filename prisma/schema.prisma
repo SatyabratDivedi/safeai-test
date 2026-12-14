@@ -1,0 +1,125 @@
+generator client {
+  provider            = "prisma-client"
+  output              = "../lib/generated/prisma"
+  moduleFormat        = "esm"
+  importFileExtension = "ts"
+}
+
+datasource db {
+  provider = "postgresql"
+  schemas  = ["tradepilot"]
+}
+
+model Bot {
+  singleton     Boolean   @id @default(true)
+  environment   String    @default("testnet")
+  leverage      Int       @default(3)
+  riskPercent   Float     @default(1) @map("risk_percent")
+  minConfidence Int       @default(75) @map("min_confidence")
+  orderType     String    @default("Limit") @map("order_type")
+  running       Boolean   @default(false)
+  generation    Int       @default(0)
+  startedAt     DateTime? @map("started_at") @db.Timestamptz(6)
+  workerAt      DateTime? @map("worker_at") @db.Timestamptz(6)
+
+  @@map("bot")
+  @@schema("tradepilot")
+}
+
+model Credential {
+  environment String  @id
+  accountId   String  @map("account_id")
+  sealed      String
+  canTrade    Boolean @map("can_trade")
+
+  @@map("credentials")
+  @@schema("tradepilot")
+}
+
+model Snapshot {
+  environment String
+  accountId   String   @map("account_id")
+  capturedAt  DateTime @map("captured_at") @db.Timestamptz(6)
+  data        Json
+
+  @@id([environment, accountId])
+  @@map("snapshots")
+  @@schema("tradepilot")
+}
+
+model Evaluation {
+  environment String
+  accountId   String   @map("account_id")
+  symbol      String
+  candleClose DateTime @map("candle_close") @db.Timestamptz(6)
+  generation  Int
+  snapshot    Json?
+  decision    Json?
+  status      String   @default("Analyzing")
+  detail      String?
+
+  @@id([environment, accountId, candleClose, symbol])
+  @@map("evaluations")
+  @@schema("tradepilot")
+}
+
+model CurrentSignal {
+  environment String
+  accountId   String   @map("account_id")
+  symbol      String
+  candleClose DateTime @map("candle_close") @db.Timestamptz(6)
+  generation  Int
+  decision    Json?
+  status      String
+  detail      String?
+
+  @@id([environment, accountId, symbol])
+  @@map("current_signals")
+  @@schema("tradepilot")
+}
+
+model Order {
+  linkId         String   @id @map("link_id")
+  environment    String
+  accountId      String   @map("account_id")
+  symbol         String
+  candleClose    DateTime @map("candle_close") @db.Timestamptz(6)
+  plan           Json
+  evaluation     Json?
+  status         String   @default("Staged")
+  orderId        String?  @map("order_id")
+  filledQuantity String?  @map("filled_quantity")
+  avgPrice       String?  @map("avg_price")
+  settled        Boolean  @default(false)
+  updatedAt      DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([environment, accountId, candleClose, symbol])
+  @@map("orders")
+  @@schema("tradepilot")
+}
+
+model ClosedPnl {
+  environment String
+  accountId   String   @map("account_id")
+  symbol      String
+  orderId     String   @map("order_id")
+  closedAt    DateTime @map("closed_at") @db.Timestamptz(6)
+  quantity    Float
+  pnl         Float
+
+  @@id([environment, accountId, symbol, orderId])
+  @@index([environment, accountId, closedAt(sort: Desc)], map: "closed_pnl_time")
+  @@map("closed_pnl")
+  @@schema("tradepilot")
+}
+
+model PnlSync {
+  environment String
+  accountId   String   @map("account_id")
+  symbol      String
+  through     DateTime @db.Timestamptz(6)
+
+  @@id([environment, accountId, symbol])
+  @@map("pnl_sync")
+  @@schema("tradepilot")
+}

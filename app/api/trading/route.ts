@@ -5,7 +5,8 @@ import { geminiConfig, GeminiConfigError } from "../../../lib/trading/analysis.t
 import { Bybit, BybitError } from "../../../lib/trading/bybit.ts";
 import { validSettings } from "../../../lib/trading/risk.ts";
 import {
-  accounts, bot, dashboardHistory, encryptionConfigured, saveAccount, saveSettings, seal, setRunning, transaction, unseal,
+  accounts, bot, dashboardHistory, encryptionConfigured, hasPendingOrders, saveAccount, saveSettings, seal, setRunning,
+  transaction, unseal,
 } from "../../../lib/trading/store.ts";
 import { defaults } from "../../../lib/trading/types.ts";
 import type { Credentials, Dashboard, KeyIpPermissions, Settings } from "../../../lib/trading/types.ts";
@@ -117,10 +118,8 @@ async function configure(body: Record<string, unknown>) {
     if (credentials && verified) {
       const { accountId, canTrade } = verified;
       const account = (await accounts(db)).find(({ environment }) => environment === settings.environment);
-      if (account && account.accountId !== accountId) {
-        const unresolved = await db.query(`SELECT 1 FROM tradepilot.orders WHERE environment=$1 AND account_id=$2
-          AND NOT settled LIMIT 1`, [account.environment, account.accountId]);
-        if (unresolved.rowCount) throw new RequestError("The previous account has an order awaiting confirmation.", 409);
+      if (account && account.accountId !== accountId && await hasPendingOrders(db, account.environment, account.accountId)) {
+        throw new RequestError("The previous account has an order awaiting confirmation.", 409);
       }
       await saveAccount(db, { accountId, canTrade, environment: settings.environment,
         sealed: seal(credentials, settings.environment, accountId) });

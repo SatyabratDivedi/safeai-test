@@ -7,7 +7,7 @@ import { Bybit, BybitError } from "../lib/trading/bybit.ts";
 import type { Instrument } from "../lib/trading/bybit.ts";
 import { defaults, intervalMs } from "../lib/trading/types.ts";
 import type { Candle, Decision } from "../lib/trading/types.ts";
-import { eligibleClose, eligibleHeatmapStart } from "../lib/trading/worker.ts";
+import { eligibleClose, eligibleHeatmapStart, HeatmapCaptures } from "../lib/trading/worker.ts";
 
 const closeAt = 300 * intervalMs;
 const rows = Array.from({ length: 301 }, (_, i) =>
@@ -25,6 +25,52 @@ test("the worker opens its heatmap capture window 15 seconds before the candle s
   assert.equal(eligibleHeatmapStart(closeAt - 15_000), closeAt);
   assert.equal(eligibleHeatmapStart(closeAt - 1), closeAt);
   assert.equal(eligibleHeatmapStart(closeAt), null);
+});
+
+test("warmup reports whether the next candle has a usable snapshot without using it early", async (t) => {
+  const heatmaps = new HeatmapCaptures();
+  assert.equal(heatmaps.missingSnapshotStatus(closeAt, "BTCUSDT").status, "Skipped");
+  t.mock.method(Date, "now", () => closeAt - 15_000);
+  t.mock.method(globalThis, "fetch", async (url: URL) => url.searchParams.get("symbol") === "ETH"
+    ? new Response(null, { status: 429 })
+    : Response.json({ updatedAt: Date.now(), clusters: [] }));
+  await heatmaps.capture(closeAt);
+  assert.equal(heatmaps.forClose(closeAt, "BTCUSDT"), undefined);
+  assert.equal(heatmaps.missingSnapshotStatus(closeAt, "BTCUSDT").status, "Warming up");
+  const failed = heatmaps.missingSnapshotStatus(closeAt, "ETHUSDT");
+  assert.equal(failed.status, "Skipped");
+  assert.match(failed.detail, /HTTP 429/);
+});
+
+test("each close uses its own pre-open heatmap even after the next capture", async (t) => {
+  const heatmaps = new HeatmapCaptures();
+  const start = closeAt - intervalMs;
+  let now = start - 15_000;
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    if (now === closeAt - 15_000 && url.searchParams.get("symbol") === "ETH") {
+      return new Response(null, { status: 429 });
+    }
+    return Response.json({ updatedAt: now, clusters: [] });
+  });
+
+  await heatmaps.capture(start);
+  assert.equal(heatmaps.forClose(start, "BTCUSDT"), undefined);
+  now = closeAt - 15_000;
+  await heatmaps.capture(closeAt);
+  now = closeAt + 3_000;
+  const first = { profile: { updatedAt: start - 15_000, levels: [] } };
+  assert.deepEqual(heatmaps.forClose(closeAt, "BTCUSDT"), first);
+  assert.deepEqual(heatmaps.forClose(closeAt, "ETHUSDT"), first);
+
+  now = closeAt + intervalMs - 15_000;
+  await heatmaps.capture(closeAt + intervalMs);
+  now = closeAt + intervalMs + 3_000;
+  assert.equal(heatmaps.forClose(closeAt, "BTCUSDT"), undefined);
+  assert.deepEqual(heatmaps.forClose(closeAt + intervalMs, "BTCUSDT"),
+    { profile: { updatedAt: closeAt - 15_000, levels: [] } });
+  assert.deepEqual(heatmaps.forClose(closeAt + intervalMs, "ETHUSDT"),
+    { error: "MarginPad heatmap request failed (HTTP 429)." });
 });
 
 test("analysis excludes the active candle and validates continuity before calculating indicators", () => {
@@ -85,6 +131,22 @@ test("MarginPad uses the keyless cluster feed and rejects data that was unavaila
   assert.deepEqual((await load()).levels, []);
   status = 429;
   await assert.rejects(load(), /HTTP 429/);
+});
+
+test("MarginPad retries a temporary outage only while a pre-open capture is possible", async (t) => {
+  let now = closeAt - 15_000;
+  t.mock.method(Date, "now", () => now);
+  const request = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 503 }));
+  request.mock.mockImplementationOnce(async () => Response.json({ updatedAt: now, clusters: [] }), 1);
+  const load = () => liquidationProfile("BTCUSDT", closeAt);
+  assert.deepEqual(await load(), { updatedAt: now, levels: [] });
+  assert.equal(request.mock.callCount(), 2);
+  now = closeAt - 500;
+  await assert.rejects(load(), /HTTP 503/);
+  assert.equal(request.mock.callCount(), 3);
+  now = closeAt;
+  await assert.rejects(load(), /before the five-minute candle/);
+  assert.equal(request.mock.callCount(), 3);
 });
 
 test("a cluster at 105 triggers a protected short only after a rejection and model confirmation", async (t) => {

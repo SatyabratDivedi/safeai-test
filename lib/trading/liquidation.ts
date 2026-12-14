@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { intervalMs } from "./types.ts";
 import type { Candle, Decision, Symbol, Ticker } from "./types.ts";
 
@@ -15,15 +16,31 @@ export type LiquidationSetup = {
 
 const validPrice = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value > 0;
 
+async function fetchClusters(url: URL, sweepStart: number) {
+  for (let attempt = 0; ; attempt++) {
+    const remaining = sweepStart - Date.now();
+    if (remaining <= 0) throw new Error("MarginPad heatmap must be captured before the five-minute candle started.");
+    const response = await fetch(url, {
+      redirect: "error", signal: AbortSignal.timeout(Math.min(8_000, remaining)),
+    }).catch(() => null);
+    if (response?.ok) return response;
+
+    const transient = !response || [500, 502, 503, 504].includes(response.status);
+    const retryAfter = response?.headers.get("retry-after");
+    const delay = retryAfter ? Math.max(1_000, Number(retryAfter) * 1_000) : 1_000 * (attempt + 1);
+    await response?.body?.cancel().catch(() => {});
+    if (!transient || attempt >= 2 || !Number.isFinite(delay) || Date.now() + delay >= sweepStart) {
+      throw new Error(response ? `MarginPad heatmap request failed (HTTP ${response.status}).`
+        : "MarginPad heatmap feed could not be reached.");
+    }
+    await sleep(delay);
+  }
+}
+
 export async function liquidationProfile(symbol: Symbol, sweepStart: number): Promise<LiquidationProfile> {
   const url = new URL("https://marginpad.io/api/v1/clusters");
   url.searchParams.set("symbol", symbol.slice(0, -"USDT".length));
-  const response = await fetch(url, {
-    redirect: "error", signal: AbortSignal.timeout(8_000),
-  }).catch(() => {
-    throw new Error("MarginPad heatmap feed could not be reached.");
-  });
-  if (!response.ok) throw new Error(`MarginPad heatmap request failed (HTTP ${response.status}).`);
+  const response = await fetchClusters(url, sweepStart);
   const reply: { updatedAt?: unknown; clusters?: unknown } | null = await response.json().catch(() => null);
   const updatedAt = typeof reply?.updatedAt === "string" ? Date.parse(reply.updatedAt) : reply?.updatedAt;
   if (typeof updatedAt !== "number" || !Number.isSafeInteger(updatedAt) || !Array.isArray(reply?.clusters)) {

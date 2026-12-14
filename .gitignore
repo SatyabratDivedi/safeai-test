@@ -2,6 +2,7 @@
 /.next/
 /out/
 /coverage/
+/lib/generated/prisma/
 *.tsbuildinfo
 /next-env.d.ts
 .env*
