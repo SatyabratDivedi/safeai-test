@@ -15,7 +15,7 @@ export function transaction<T>(work: (db: Database) => Promise<T>) {
 }
 
 export type Bot = Settings & { running: boolean; generation: number; startedAt: Date | null; workerAt: Date | null };
-type Account = { environment: Environment; accountId: string; sealed: string; canTrade: boolean };
+export type Account = { environment: Environment; accountId: string; sealed: string; canTrade: boolean };
 
 export async function bot(db: Database = client(), lock = false): Promise<Bot> {
   const row = lock

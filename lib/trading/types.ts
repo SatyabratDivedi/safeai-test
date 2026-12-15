@@ -2,6 +2,7 @@ export const symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT"] as const;
 export const intervalMs = 300_000;
 export const strategyIntervalMs = 3_600_000;
 export const settlementMs = 3_000;
+export const freshnessMs = 45_000;
 
 export type Symbol = (typeof symbols)[number];
 export type Environment = "testnet" | "mainnet";

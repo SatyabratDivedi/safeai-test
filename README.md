@@ -26,6 +26,14 @@ Restart the dashboard and worker after changing Gemini environment variables.
 
 In **Trading settings → API key permissions**, use **Check dashboard IP** before saving a key. It looks up the dashboard server’s public IPv4 through ipify. Open Bybit API Management for the selected environment and bind that address to the key. If the trading worker uses a separate network, run `curl -fsS https://api.ipify.org` from the worker host or container and bind that address too. Then save the key and use **Check IP allowlist** to read its current bindings from Bybit.
 
+## Production deployment
+
+The Vercel web deployment uses Mumbai (`bom1`) in [vercel.json](vercel.json). [Bybit rejects API requests from US and mainland China IPs](https://bybit-exchange.github.io/docs/v5/guide). After deployment, check that `/api/backtest` returns a year of daily results and `/api/market-overview` includes all three symbols. Both use public Bybit data without a trading key.
+
+Run `npm run trading:worker` as a separate, continuously running Node service with the same database and encryption key as the dashboard. Check the bot's saved running state before restarting the worker. A running bot can resume trading on startup. The worker handles evaluations, automated orders, reconciliation, and PnL sync.
+
+After sign-in, the dashboard reads directly from Bybit if the worker snapshot is missing or at least 45 seconds old. These reads do not update the worker heartbeat or enable automated trading. For IP-restricted keys, use stable outbound addresses for both services and allowlist them in Bybit. On Vercel, a single dashboard IP lookup may change between requests. See [Vercel Static IPs](https://vercel.com/docs/networking/static-ips). If Bybit rejects the dashboard IP, public charts can load while wallet and position reads fail.
+
 ## Execution behavior
 
 - The worker starts evaluations three seconds after each five-minute candle close. **Current signals** shows **Processing** while analysis runs and replaces each market’s result on the next cycle. The worker fetches up to 300 closed candles for indicator warmup and sends the latest 50 to the model. The model receives the current funding rate and the sum of funding rates settled over the previous 24 hours.

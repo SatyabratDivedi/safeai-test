@@ -5,12 +5,13 @@ import { geminiConfig, GeminiConfigError, indicators } from "../../../lib/tradin
 import { Bybit, BybitError } from "../../../lib/trading/bybit.ts";
 import { chartIntervals } from "../../../lib/trading/chart-intervals.ts";
 import { tradingDatabase } from "../../../lib/trading/database.ts";
+import { dashboardSnapshot } from "../../../lib/trading/dashboard.ts";
 import { orderPlan, validSettings } from "../../../lib/trading/risk.ts";
 import {
   accounts, bot, dashboardHistory, encryptionConfigured, hasPendingOrders, recordSignal, saveAccount, saveSettings, seal, setRunning,
   stageOrder, transaction, unseal, updateOrder,
 } from "../../../lib/trading/store.ts";
-import { defaults, symbols } from "../../../lib/trading/types.ts";
+import { defaults, freshnessMs, symbols } from "../../../lib/trading/types.ts";
 import type { Credentials, Dashboard, Decision, Environment, KeyIpPermissions, Settings, Symbol } from "../../../lib/trading/types.ts";
 
 export const runtime = "nodejs";
@@ -76,6 +77,7 @@ export async function GET(request: NextRequest) {
         testnet: credentials.some(({ environment }) => environment === "testnet"),
         mainnet: credentials.some(({ environment }) => environment === "mainnet"),
       }, ...history,
+      snapshot: await dashboardSnapshot(history.snapshot, config.environment, account),
     } satisfies Dashboard);
   } catch {
     return json(emptyDashboard(true, "Trading database is unavailable. Check DATABASE_URL and run the migration."), 503);
@@ -163,7 +165,7 @@ async function start(environmentConfirmation: unknown) {
   if (config.environment === "mainnet" && environmentConfirmation !== "mainnet") {
     throw new RequestError("Confirm that you want to start Mainnet trading.", 409);
   }
-  if (!config.workerAt || Date.now() - config.workerAt.getTime() > 45_000) {
+  if (!config.workerAt || Date.now() - config.workerAt.getTime() >= freshnessMs) {
     throw new RequestError("Start the trading worker and wait for it to connect.", 409);
   }
   geminiConfig();

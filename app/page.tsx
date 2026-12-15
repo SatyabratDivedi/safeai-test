@@ -21,7 +21,7 @@ import { MarketChart } from "../components/trading/market-chart";
 import { Countdown, StatusArt } from "../components/trading/status-art";
 import { LiveMarketOverview, useMarketOverview } from "../components/trading/market-overview";
 import { TradeCriteria } from "../components/trading/trade-criteria";
-import { defaults, marginPercent, minRewardRisk, nextStrategyClose } from "../lib/trading/types";
+import { defaults, freshnessMs, marginPercent, minRewardRisk, nextStrategyClose } from "../lib/trading/types";
 import type { Dashboard } from "../lib/trading/types";
 
 const navigation = [
@@ -60,23 +60,29 @@ export default function TradingDashboard() {
   const [networkError, setNetworkError] = useState(false);
   const [modal, setModal] = useState<"signin" | "settings" | "mainnet" | null>(null);
   const refreshId = useRef(0);
+  const refreshing = useRef(false);
 
   const refresh = useCallback(async () => {
     const id = ++refreshId.current;
+    refreshing.current = true;
     try {
-      const response = await fetch("/api/trading", { cache: "no-store", signal: AbortSignal.timeout(8_000) });
+      const response = await fetch("/api/trading", { cache: "no-store", signal: AbortSignal.timeout(22_000) });
       const updated = await response.json() as Dashboard;
       if (id !== refreshId.current) return;
       setData(updated);
       setNetworkError(false);
     } catch {
       if (id === refreshId.current) setNetworkError(true);
+    } finally {
+      if (id === refreshId.current) refreshing.current = false;
     }
   }, []);
 
   useEffect(() => {
     void refresh();
-    const poll = window.setInterval(() => void refresh(), 5_000);
+    const poll = window.setInterval(() => {
+      if (!refreshing.current) void refresh();
+    }, 5_000);
     const tick = () => setNow(Date.now());
     tick();
     const timer = window.setInterval(tick, 1_000);
@@ -117,15 +123,15 @@ export default function TradingDashboard() {
   const running = data?.running ?? false;
   const connected = Boolean(data?.connected[settings.environment]);
   const heartbeat = data?.workerAt;
-  const live = Boolean(heartbeat && now - heartbeat < 45_000);
+  const live = Boolean(heartbeat && now - heartbeat < freshnessMs);
   const snapshot = data?.snapshot;
-  const stale = Boolean(snapshot && now - snapshot.updatedAt > 45_000);
+  const stale = Boolean(snapshot && now - snapshot.updatedAt >= freshnessMs);
   const marketData = stale ? undefined : snapshot?.assets;
   const seconds = now ? Math.ceil((nextStrategyClose(now) - now) / 1000) : null;
   const countdown = seconds == null ? "—" :
     `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
   const banner = notice || (networkError ? "Dashboard connection interrupted." : data?.error) ||
-    (stale ? "Market and account data are stale. Waiting for the worker." : "") ||
+    (stale ? "Market and account data are stale. Retrying the dashboard refresh." : "") ||
     snapshot?.issues[0] ||
     (data?.configured === false ? "Set DATABASE_URL, TRADING_ENCRYPTION_KEY, and TRADING_ADMIN_PASSWORD to connect the dashboard." : "");
 
@@ -181,7 +187,7 @@ export default function TradingDashboard() {
               <i className={`trade-dot ${running && live ? "trade-dot-live" : ""}`} aria-hidden />
               {!data?.authenticated ? "Signed out" : running ? live ? "Running" : "Worker offline" : "Paused"}
             </p>
-            <Text type="supporting" color="secondary">{!data?.authenticated ? "Sign in to monitor" : live ? "Worker connected" : "Waiting for worker"}</Text>
+            <Text type="supporting" color="secondary">{!data?.authenticated ? "Sign in to monitor" : live ? "Worker connected" : "Worker offline · Automated trading unavailable"}</Text>
           </VStack>
           <VStack gap={2}>
             <HStack gap={2} align="center" className="trade-summary-label"><Clock3 size={16} aria-hidden /> Next candle close</HStack>
@@ -198,7 +204,7 @@ export default function TradingDashboard() {
         </section>
 
         {data?.authenticated && snapshot &&
-          <OpenPositions snapshot={snapshot} live={live && !stale && !networkError} />}
+          <OpenPositions snapshot={snapshot} live={!stale && !networkError} />}
 
         <MarketChart
           signals={data?.currentSignals}

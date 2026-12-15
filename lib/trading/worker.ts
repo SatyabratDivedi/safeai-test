@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Prisma } from "../generated/prisma/client.ts";
-import { analyze, GeminiConfigError, historySize, indicators } from "./analysis.ts";
+import { analyze, historySize, indicators } from "./analysis.ts";
 import { Bybit, BybitError, terminalOrders } from "./bybit.ts";
 import { chartIntervals, type ChartInterval } from "./chart-intervals.ts";
+import { readSnapshot } from "./dashboard.ts";
+import { detail } from "./errors.ts";
 import { tradingDatabase } from "./database.ts";
 import { higherTimeframeTrend } from "./indicators.ts";
 import { liquidationMap } from "./liquidation.ts";
@@ -15,7 +17,7 @@ import {
 } from "./store.ts";
 import type { Bot, Cycle, Database } from "./store.ts";
 import {
-  intervalMs, isWeekdayUtc, minAdxTrend, nextStrategyClose, settlementMs, strategyIntervalMs, symbols,
+  isWeekdayUtc, minAdxTrend, nextStrategyClose, settlementMs, strategyIntervalMs, symbols,
 } from "./types.ts";
 import type { Candle, Decision, Environment, Symbol } from "./types.ts";
 
@@ -37,15 +39,6 @@ type Analysis = {
   snapshot: Prisma.InputJsonObject;
 };
 type HeatmapReference = Pick<Awaited<ReturnType<typeof liquidationMap>>, "updatedAt" | "peaks">;
-
-function detail(error: unknown) {
-  if (!(error instanceof Error)) return "Unexpected server error.";
-  if (error.name === "TimeoutError") return "An upstream request timed out.";
-  if (error instanceof GeminiConfigError) return error.message;
-  // These errors contain endpoint names and codes only. Avoid dumping upstream bodies, SQL, or configuration.
-  return /^(Bybit |MarginPad |Gemini |The analysis |Invalid analysis |Waiting for |Use a Unified |fetch failed)/.test(error.message)
-    ? error.message : "Upstream data or trading storage is unavailable.";
-}
 
 async function withLock(name: string, work: (db: Database, signal: AbortSignal) => Promise<void>) {
   const { client, pool } = tradingDatabase();
@@ -285,53 +278,13 @@ export async function runCycle(closeAt: number, signal?: AbortSignal, heatmaps?:
   });
 }
 
-const chartCache = new Map<string, { closeAt: number; candles: Candle[] }>();
-
-async function chart(exchange: Bybit, symbol: Symbol, now: number) {
-  const closeAt = Math.floor((now - settlementMs) / intervalMs) * intervalMs;
-  const key = `${exchange.environment}:${symbol}`;
-  const cached = chartCache.get(key);
-  if (cached?.closeAt === closeAt) return cached.candles;
-  const candles = await exchange.candles(symbol, closeAt);
-  chartCache.set(key, { closeAt, candles });
-  return candles;
-}
-
 async function refreshDashboard() {
   await withLock("dashboard", async (db) => {
     await heartbeat(db);
     const config = await bot(db);
     const account = (await accounts(db)).find((item) => item.environment === config.environment);
-    const exchange = new Bybit(config.environment);
-    const issues: string[] = [];
-    const accountId = account?.accountId ?? "";
-    const capture = async <T>(label: string, promise: Promise<T>) => {
-      try {
-        return await promise;
-      } catch (error) {
-        issues.push(`${label} · ${detail(error)}`);
-        return null;
-      }
-    };
-    const quotes = capture("Market data", exchange.tickers());
-    let signed: Bybit | undefined;
-    if (account) {
-      try {
-        signed = new Bybit(config.environment, unseal(account));
-      } catch {
-        issues.push("Bybit credentials could not be decrypted.");
-      }
-    }
-    const positionData = signed
-      ? Promise.all(symbols.map((symbol) => capture(symbol, signed.positions(symbol)))) : null;
-    const balance = signed ? capture("USDT wallet", signed.marginMode().then((mode) => signed.balance(mode === "ISOLATED_MARGIN"))) : null;
-    const charts = Promise.all(symbols.map((symbol) => capture(`${symbol} chart`, chart(exchange, symbol, Date.now()))));
-    const [allQuotes, allPositions, wallet, history] = await Promise.all([quotes, positionData, balance, charts]);
-    await saveSnapshot(db, config.environment, accountId, {
-      updatedAt: Date.now(), balance: wallet, issues,
-      assets: symbols.map((symbol, i) => ({ symbol, ticker: allQuotes?.get(symbol) ?? null,
-        positions: allPositions?.[i]?.positions ?? null, candles: history[i] ?? [] })),
-    });
+    const snapshot = await readSnapshot(config.environment, account);
+    await saveSnapshot(db, config.environment, account?.accountId ?? "", snapshot);
   });
 }
 
