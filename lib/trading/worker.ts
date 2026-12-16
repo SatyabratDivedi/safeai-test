@@ -13,7 +13,7 @@ import { orderPlan } from "./risk.ts";
 import type { SetupContext } from "./setup.ts";
 import {
   accounts, bot, claimCycle, heartbeat, pendingOrders, pnlCursor, recordSignal, saveFilledEvaluation,
-  savePnl, savePnlCursor, saveSnapshot, stageOrder, transaction, unseal, updateOrder,
+  savePnl, savePnlCursor, sampleBalance, saveSnapshot, stageOrder, transaction, unseal, updateOrder,
 } from "./store.ts";
 import type { Bot, Cycle, Database } from "./store.ts";
 import {
@@ -135,10 +135,25 @@ export async function analyzeMarket(exchange: Bybit, closeAt: number, symbol: Sy
   };
 }
 
-async function evaluate(db: Database, exchange: Bybit, cycle: Cycle, symbol: Symbol, heatmaps?: HeatmapCaptures): Promise<Analysis | null> {
+async function evaluate(db: Database, exchange: Bybit, cycle: Cycle, symbol: Symbol, minConfidence: number, heatmaps?: HeatmapCaptures): Promise<Analysis | null> {
   try {
     const result = await analyzeMarket(exchange, cycle.closeAt, symbol, heatmaps);
     await recordSignal(db, cycle, symbol, "Decided", null, result.decision);
+    // Optional display telemetry must never gate execution or add model calls.
+    const { candles, indicators: metrics, ...quote } = result.snapshot;
+    const bar = (candles as Candle[]).at(-1)!;
+    const m = metrics as ReturnType<typeof indicators>;
+    void db.signalEvent.updateMany({
+      where: { environment: cycle.environment, accountId: cycle.accountId, symbol,
+        candleClose: new Date(cycle.closeAt), status: "Decided" },
+      data: { context: {
+        close: bar.close, high: m.donchian20.high, low: m.donchian20.low, trend: result.higherTimeframe4h.trend,
+        volumeRatio: m.volumeSma20 > 0 ? bar.volume / m.volumeSma20 : null, ema9: m.ema9, ema21: m.ema21,
+        rsi: m.rsi14, histogram: m.macd.histogram, atr: m.atr14, adx: m.adx14, rising: m.adxRising,
+        openInterest: quote.openInterest, funding: quote.fundingRate, bid: quote.bid, ask: quote.ask,
+        hadPosition: result.hadPosition, minConfidence,
+      } },
+    }).catch(() => {});
     return result;
   } catch (error) {
     await recordSignal(db, cycle, symbol, "Error", detail(error));
@@ -265,7 +280,7 @@ export async function runCycle(closeAt: number, signal?: AbortSignal, heatmaps?:
         recordSignal(db, cycle, symbol, "Error", "Stored Bybit credentials could not be decrypted.")));
       return;
     }
-    const decisions = await Promise.all(claimed.map((symbol) => evaluate(db, exchange, cycle, symbol, heatmaps)));
+    const decisions = await Promise.all(claimed.map((symbol) => evaluate(db, exchange, cycle, symbol, config.minConfidence, heatmaps)));
     let reserved = 0;
     for (const result of decisions) {
       if (!result) continue;
@@ -285,6 +300,9 @@ async function refreshDashboard() {
     const account = (await accounts(db)).find((item) => item.environment === config.environment);
     const snapshot = await readSnapshot(config.environment, account);
     await saveSnapshot(db, config.environment, account?.accountId ?? "", snapshot);
+    if (account && snapshot.balance) {
+      await sampleBalance(db, config.environment, account.accountId, snapshot).catch(() => {});
+    }
   });
 }
 

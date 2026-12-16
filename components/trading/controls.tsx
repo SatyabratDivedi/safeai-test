@@ -13,7 +13,7 @@ import { X } from "lucide-react";
 import { defaults, marginPercent, maxLossPercent } from "../../lib/trading/types";
 import type { Environment, KeyIpPermissions, OrderType, Settings } from "../../lib/trading/types";
 
-function Modal({ title, children, close, busy }: { title: string; children: ReactNode; close: () => void; busy: boolean }) {
+export function Modal({ title, children, close, busy }: { title: string; children: ReactNode; close: () => void; busy: boolean }) {
   const element = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = element.current;
@@ -190,6 +190,7 @@ export function SettingsModal({ settings, connected, command, close }: {
               </select>
             </label>
           </section>
+          {environment==="mainnet" && <strong className="trade-negative">MAINNET — REAL MONEY</strong>}
           <Text color="secondary" type="supporting">{connected[environment]
             ? "A key is saved for this environment. Leave both fields blank to keep it."
             : "Use a Bybit UTA key limited to contract Order and Position permissions."}</Text>

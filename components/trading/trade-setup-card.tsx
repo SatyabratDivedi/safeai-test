@@ -2,256 +2,157 @@
 
 import { useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
-import { Card } from "@astryxdesign/core/Card";
-import { Heading } from "@astryxdesign/core/Heading";
 import { HStack } from "@astryxdesign/core/HStack";
-import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
-import {
-  Check,
-  CheckCircle2,
-  Copy,
-  Flag,
-  Sparkles,
-  Star,
-  Target,
-  XCircle,
-  Zap,
-} from "lucide-react";
-import { createTradeSetup, formatPrice, type TradeSetup } from "../../lib/trading/setup";
-import type { Candle, Decision, OrderType, Symbol } from "../../lib/trading/types";
-
-export type TradeSetupCardProps = {
-  decision: Decision | null | undefined;
-  symbol: Symbol;
-  orderType?: OrderType;
-  candles?: Candle[];
-  liquidationReference?: {
-    peaks?: {
-      long?: { price: number; intensity: number } | null;
-      short?: { price: number; intensity: number } | null;
-    };
-  };
-  onTakeTradeAction?: (symbol: Symbol) => Promise<void> | void;
-  isTakingTrade?: boolean;
-  isTaken?: boolean;
-};
+import { Check, Clock3, Copy, Minus, X } from "lucide-react";
+import { maxStopPercent, minAdxTrend, minRewardRisk, isWeekdayUtc, type WorkerEvent } from "../../lib/trading/types";
+import { createTradeSetup } from "../../lib/trading/setup";
+import { money, signed } from "./format";
 
 export function TradeSetupCard({
-  decision,
-  symbol,
-  orderType = "Limit",
-  candles,
-  liquidationReference,
-  onTakeTradeAction,
-  isTakingTrade = false,
-  isTaken = false,
-}: TradeSetupCardProps) {
-  const [copied, setCopied] = useState(false);
-
-  const setup: TradeSetup | null = createTradeSetup(decision, {
-    orderType,
-    candles,
-    liquidation_reference: liquidationReference,
-  });
-
-  if (!decision || decision.action === "HOLD" || !setup) {
-    return (
-      <Card padding={5} className="trade-setup-card">
-        <VStack gap={3}>
-          <HStack justify="between" align="center">
-            <HStack gap={2} align="center">
-              <Sparkles size={18} aria-hidden style={{ color: "var(--color-accent)" }} />
-              <Heading level={3} className="trade-section-title">
-                Trade Setup · {symbol}
-              </Heading>
-            </HStack>
-            <Text className="trade-pill">Hold / No Trade</Text>
-          </HStack>
-          <Text color="secondary">
-            {decision?.reasoning ||
-              "Waiting for next 5-minute candle close. Trade setups trigger when momentum, trend structure, and volume align with required risk-reward."}
-          </Text>
-        </VStack>
-      </Card>
-    );
-  }
-
-  const isShort = setup.action === "SHORT";
-
-  async function handleCopy() {
-    if (!setup) return;
-    try {
-      await navigator.clipboard.writeText(setup.rawText);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // Ignore clipboard write failure
-    }
-  }
-
+  event,
+  available,
+  trade,
+}: {
+  event: WorkerEvent;
+  available?: number | null;
+  trade?: () => void;
+}) {
+  const { decision: d, context: c, plan, status, detail, symbol } = event;
+  const [copied, setCopied] = useState("");
+  const long = d?.action === "LONG",
+    short = d?.action === "SHORT";
+  const directed = long || short;
+  const rr = plan?.rr ?? d?.risk_reward_ratio;
+  const entry = directed ? d.entry_price : null;
+  const sizingEntry = plan?.sizingEntry ?? entry;
+  const stop = plan?.stop ?? d?.stop_loss;
+  const target = plan?.target ?? d?.take_profit;
+  const stopDistance = sizingEntry && stop ? Math.abs(sizingEntry - stop) : null;
+  const stopLimit = c && sizingEntry ? Math.min(maxStopPercent * sizingEntry, 2 * c.atr) : null;
+  const action = d?.action ?? status;
+  const checks: [string, string, boolean | "wait" | undefined][] = [
+    ["Weekday UTC", event.candleClose.slice(0, 16).replace("T", " "), isWeekdayUtc(Date.parse(event.candleClose))],
+    [
+      "4h EMA trend",
+      c?.trend ?? "—",
+      c && (directed ? c.trend === (long ? "Bullish" : "Bearish") : c.trend === "Neutral" ? false : "wait"),
+    ],
+    ["1h close · Donchian 20", money(c?.close), c && (directed ? (long ? c.close > c.high : c.close < c.low) : "wait")],
+    ["Support / resistance", money(c?.low) + " / " + money(c?.high), undefined],
+    [
+      "EMA 9 / 21",
+      money(c?.ema9) + " / " + money(c?.ema21),
+      c && (directed ? (long ? c.ema9 > c.ema21 : c.ema9 < c.ema21) : "wait"),
+    ],
+    [
+      "RSI / MACD histogram",
+      money(c?.rsi) + " / " + signed(c?.histogram),
+      c &&
+        (directed
+          ? long
+            ? c.rsi > 50 && c.rsi < 75 && c.histogram > 0
+            : c.rsi > 25 && c.rsi < 50 && c.histogram < 0
+          : "wait"),
+    ],
+    ["Volume / SMA 20", money(c?.volumeRatio) + "×", c?.volumeRatio == null ? undefined : c.volumeRatio > 1],
+    ["ADX 14 ≥ " + minAdxTrend + " and rising", money(c?.adx), c && c.adx >= minAdxTrend && c.rising],
+    [
+      "Volatility · 1.5× ATR",
+      money(c && c.atr * 1.5),
+      c && sizingEntry ? 1.5 * c.atr <= sizingEntry * maxStopPercent : undefined,
+    ],
+    ["Spread · open interest", money(c && c.ask - c.bid) + " · " + money(c?.openInterest), undefined],
+    ["Funding", signed(c && c.funding * 100, "%"), undefined],
+    ["No prior position", c ? (c.hadPosition ? "Position active" : "Flat") : "—", c && !c.hadPosition],
+    [
+      "Gemini confidence",
+      d ? d.confidence + "%" : "—",
+      d && c && directed ? d.confidence >= c.minConfidence : undefined,
+    ],
+    ["Reward / risk", rr ? money(rr) + "×" : "—", rr ? rr >= minRewardRisk : undefined],
+    ["Proposed entry", money(entry), undefined],
+    ["Risk sizing entry", money(plan?.sizingEntry), undefined],
+    ["Stop loss / take profit", money(stop) + " / " + money(target), undefined],
+    [
+      "Stop distance / cap",
+      money(stopDistance) + " / " + money(stopLimit),
+      stopDistance != null && stopLimit != null ? stopDistance <= stopLimit : undefined,
+    ],
+    ["Target distance", money(sizingEntry && target ? Math.abs(sizingEntry - target) : null), undefined],
+    ["Planned size · reserve", (plan?.qty ?? "—") + " · " + money(plan?.margin), undefined],
+    ["Estimated loss at stop", money(plan?.risk), undefined],
+    ["Available margin now", money(available), undefined],
+  ];
+  const projection = directed ? createTradeSetup(d) : null;
+  const summary = [
+    symbol,
+    action,
+    status,
+    d?.reasoning,
+    detail,
+    ...checks.map(([k, v]) => k + "  " + v),
+    projection && "Illustrative targets only · " + projection.targets.map((t) => t.level + " " + t.price).join(" · "),
+  ]
+    .filter(Boolean)
+    .join("\n");
   return (
-    <Card padding={5} className="trade-setup-card">
-      <VStack gap={4}>
-        {/* Header matching user image: 🔻 Bitcoin Short Trade Setup */}
-        <HStack justify="between" align="center" wrap="wrap" gap={2}>
-          <HStack gap={2} align="center">
-            <Heading level={3} className="trade-section-title">
-              {setup.title}
-            </Heading>
-            <Text
-              className={`trade-pill ${isShort ? "trade-negative" : "trade-positive"}`}
-            >
-              {setup.action} · {setup.entryType === "limit order" ? "LIMIT" : "MARKET"}
-            </Text>
-          </HStack>
-          <HStack gap={2}>
-            <Button
-              label={copied ? "Copied setup" : "Copy setup"}
-              variant="secondary"
-              size="sm"
-              icon={copied ? <Check size={14} /> : <Copy size={14} />}
-              onClick={() => void handleCopy()}
-            />
-            {onTakeTradeAction && (
-              <Button
-                label={isTaken ? "Order active" : "Take trade"}
-                variant={isShort ? "destructive" : "primary"}
-                size="sm"
-                icon={<Zap size={14} />}
-                isLoading={isTakingTrade}
-                isDisabled={isTaken}
-                onClick={() => void onTakeTradeAction(symbol)}
-              />
+    <VStack gap={3} className="inspection">
+      <HStack justify="between" align="center" wrap="wrap" gap={2}>
+        <strong>
+          {symbol} · {action} · {status}
+        </strong>
+        <Button
+          size="sm"
+          label={copied || "Copy setup"}
+          icon={<Copy size={13} />}
+          onClick={() =>
+            void navigator.clipboard
+              .writeText(summary)
+              .then(() => setCopied("Copied"))
+              .catch(() => setCopied("Copy failed"))
+          }
+        />
+      </HStack>
+      {d && <p>{d.reasoning}</p>}
+      {detail && detail !== d?.reasoning && <p className="trade-warning">{detail}</p>}
+      <dl>
+        {checks.map(([label, value, pass]) => (
+          <HStack key={label} align="center" gap={2}>
+            {pass == null ? (
+              <Minus size={14} />
+            ) : pass === "wait" ? (
+              <Clock3 size={14} className="trade-warning" />
+            ) : pass ? (
+              <Check size={14} className="trade-positive" />
+            ) : (
+              <X size={14} className="trade-negative" />
             )}
+            <dt>{label}</dt>
+            <dd className="push">{value}</dd>
           </HStack>
-        </HStack>
-
-        {/* Trade Score matching user image: ⭐ Trade score: 8.5 / 10, good to trade. */}
-        <section className="trade-setup-item trade-setup-score" aria-label="Trade score">
-          <HStack gap={2} align="center">
-            <Star
-              size={18}
-              aria-hidden
-              style={{ color: "var(--market-warning)", fill: "var(--market-warning)" }}
-            />
-            <Text weight="semibold">
-              Trade score: {setup.score.toFixed(1)} / 10, {setup.scoreRating}
-            </Text>
-            <Text type="supporting" color="secondary" style={{ marginInlineStart: "auto" }}>
-              Confidence {decision.confidence}% · R:R {setup.rewardRisk}:1
-            </Text>
+        ))}
+      </dl>
+      <small>
+        Recorded hourly inputs · USDT. A dash means unavailable or context only. Slippage can increase losses.
+      </small>
+      {projection && (
+        <details>
+          <summary>Illustrative targets · Score {projection.score.toFixed(1)} / 10</summary>
+          <small>
+            Simulation from the signal price. Score is Gemini confidence divided by ten. These targets do not place
+            orders.
+          </small>
+          <HStack gap={3} wrap="wrap">
+            {projection.targets.map((t) => (
+              <small key={t.level}>
+                {t.level} {money(t.price)}
+              </small>
+            ))}
           </HStack>
-        </section>
-
-        {/* Entry & Stop Loss section matching image */}
-        <VStack gap={2}>
-          {/* 🎯 Entry */}
-          <section className="trade-setup-item" aria-label="Entry level">
-            <HStack gap={2} align="start">
-              <Target
-                size={18}
-                aria-hidden
-                style={{ color: "var(--color-accent)", marginTop: "0.15rem", flexShrink: 0 }}
-              />
-              <VStack gap={1}>
-                <Text weight="semibold">
-                  Entry: {formatPrice(setup.entry)} ({setup.entryType}), {setup.entryZone}
-                </Text>
-              </VStack>
-            </HStack>
-          </section>
-
-          {/* ❌ Stop loss */}
-          <section
-            className="trade-setup-item"
-            style={{
-              borderColor: "color-mix(in srgb, var(--market-down) 30%, var(--color-border))",
-            }}
-            aria-label="Stop loss"
-          >
-            <HStack gap={2} align="start">
-              <XCircle
-                size={18}
-                aria-hidden
-                style={{ color: "var(--market-down)", marginTop: "0.15rem", flexShrink: 0 }}
-              />
-              <VStack gap={1}>
-                <Text weight="semibold">
-                  Stop loss: {formatPrice(setup.stopLoss)}.{" "}
-                  <Text as="span" color="secondary" weight="normal">
-                    {setup.stopLossReason}
-                  </Text>
-                </Text>
-              </VStack>
-            </HStack>
-          </section>
-        </VStack>
-
-        {/* Take Profit targets: TP1, TP2, TP3, TP4 (Liquidity pool) */}
-        <VStack gap={2} aria-label="Take profit targets">
-          {setup.targets.map((target) => (
-            <section
-              key={target.level}
-              className={`trade-setup-item ${
-                target.isLiquidityPool
-                  ? "trade-setup-item-liquidity"
-                  : "trade-setup-item-target"
-              }`}
-            >
-              <HStack gap={2} align="start">
-                {target.isLiquidityPool ? (
-                  <Flag
-                    size={18}
-                    aria-hidden
-                    style={{
-                      color: "var(--market-warning)",
-                      marginTop: "0.15rem",
-                      flexShrink: 0,
-                    }}
-                  />
-                ) : (
-                  <CheckCircle2
-                    size={18}
-                    aria-hidden
-                    style={{
-                      color: "var(--market-up)",
-                      marginTop: "0.15rem",
-                      flexShrink: 0,
-                    }}
-                  />
-                )}
-                <VStack gap={1}>
-                  <HStack gap={2} align="center" wrap="wrap">
-                    <Text weight="semibold">
-                      {target.level}: {formatPrice(target.price)}
-                    </Text>
-                    {target.isLiquidityPool && (
-                      <Text
-                        className="trade-pill"
-                        style={{
-                          background:
-                            "color-mix(in srgb, var(--market-warning) 15%, transparent)",
-                          color: "var(--market-warning)",
-                          borderColor:
-                            "color-mix(in srgb, var(--market-warning) 30%, transparent)",
-                        }}
-                      >
-                        Liquidity Pool
-                      </Text>
-                    )}
-                  </HStack>
-                  {target.description && (
-                    <Text color="secondary" type="supporting">
-                      {target.description}
-                    </Text>
-                  )}
-                </VStack>
-              </HStack>
-            </section>
-          ))}
-        </VStack>
-      </VStack>
-    </Card>
+        </details>
+      )}
+      {trade && directed && <Button label="Review manual trade" variant="secondary" onClick={trade} />}
+    </VStack>
   );
 }

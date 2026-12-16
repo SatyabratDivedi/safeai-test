@@ -106,6 +106,7 @@ model ClosedPnl {
   closedAt    DateTime @map("closed_at") @db.Timestamptz(6)
   quantity    Float
   pnl         Float
+  details     Json?
 
   @@id([environment, accountId, symbol, orderId])
   @@index([environment, accountId, closedAt(sort: Desc)], map: "closed_pnl_time")
@@ -121,5 +122,37 @@ model PnlSync {
 
   @@id([environment, accountId, symbol])
   @@map("pnl_sync")
+  @@schema("tradepilot")
+}
+
+model EquitySample {
+  environment String
+  accountId   String   @map("account_id")
+  bucket      DateTime @db.Timestamptz(6)
+  capturedAt  DateTime @map("captured_at") @db.Timestamptz(6)
+  equity      Float
+  wallet      Float
+  realized    Float?
+  unrealized  Float?
+
+  @@id([environment, accountId, bucket])
+  @@map("equity_samples")
+  @@schema("tradepilot")
+}
+
+model SignalEvent {
+  id          BigInt   @id @default(autoincrement())
+  environment String
+  accountId   String   @map("account_id")
+  symbol      String
+  candleClose DateTime @map("candle_close") @db.Timestamptz(6)
+  capturedAt  DateTime @default(now()) @map("captured_at") @db.Timestamptz(6)
+  decision    Json?
+  context     Json?
+  status      String
+  detail      String?
+
+  @@index([environment, accountId, id(sort: Desc)], map: "signal_event_time")
+  @@map("signal_events")
   @@schema("tradepilot")
 }

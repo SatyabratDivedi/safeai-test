@@ -104,6 +104,7 @@ export async function dashboardHistory(environment: Environment, accountId: stri
     }),
     db.$queryRaw<(Omit<Evaluation, "candleClose"> & { candleClose: Date })[]>`
       SELECT e.symbol, e.candle_close AS "candleClose", e.decision, e.status, e.detail,
+        o.order_id AS "orderId", o.avg_price AS "average", (EXTRACT(EPOCH FROM o.updated_at)*1000)::float8 AS "confirmedAt",
         o.status AS "orderStatus", o.filled_quantity AS "filledQuantity"
       FROM tradepilot.evaluations e JOIN tradepilot.orders o USING (environment, account_id, candle_close, symbol)
       WHERE o.environment=${environment} AND o.account_id=${accountId}
@@ -195,6 +196,11 @@ export async function savePnl(db: Database, environment: Environment, accountId:
     ON CONFLICT (environment,account_id,symbol,order_id) DO UPDATE
     SET closed_at=excluded.closed_at, quantity=excluded.quantity, pnl=excluded.pnl
     WHERE tradepilot.closed_pnl.closed_at <= excluded.closed_at`;
+  if (row.details) {
+    // Legacy databases still retain the original closed P&L record before migration.
+    await db.closedPnl.updateMany({ where: { environment, accountId, symbol: row.symbol, orderId: row.orderId,
+      closedAt: new Date(row.closedAt) }, data: { details: row.details } }).catch(() => {});
+  }
 }
 
 export async function pnlCursor(db: Database, environment: Environment, accountId: string, symbol: Symbol) {
@@ -208,4 +214,14 @@ export async function savePnlCursor(db: Database, environment: Environment, acco
   await db.$executeRaw`INSERT INTO tradepilot.pnl_sync (environment,account_id,symbol,through)
     VALUES (${environment}, ${accountId}, ${symbol}, ${new Date(through)})
     ON CONFLICT (environment,account_id,symbol) DO UPDATE SET through=GREATEST(tradepilot.pnl_sync.through,excluded.through)`;
+}
+
+export async function sampleBalance(db: Database, environment: Environment, accountId: string, snapshot: DashboardSnapshot) {
+  const balance = snapshot.balance;
+  if (!accountId || !balance || !balance.capturedAt) return;
+  const { wallet, equity, realized, unrealized, capturedAt } = balance;
+  const bucket = new Date(Math.floor(capturedAt / 60_000) * 60_000);
+  await db.equitySample.createMany({ skipDuplicates: true, data: [{
+    environment, accountId, bucket, capturedAt: new Date(capturedAt), wallet, equity, realized, unrealized,
+  }] });
 }

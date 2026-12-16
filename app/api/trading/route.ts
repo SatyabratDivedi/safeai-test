@@ -5,6 +5,7 @@ import { geminiConfig, GeminiConfigError, indicators } from "../../../lib/tradin
 import { Bybit, BybitError } from "../../../lib/trading/bybit.ts";
 import { chartIntervals } from "../../../lib/trading/chart-intervals.ts";
 import { tradingDatabase } from "../../../lib/trading/database.ts";
+import { accountRecords, accountScope, performanceHistory, workerEvents } from "../../../lib/trading/terminal-history.ts";
 import { dashboardSnapshot } from "../../../lib/trading/dashboard.ts";
 import { orderPlan, validSettings } from "../../../lib/trading/risk.ts";
 import {
@@ -60,11 +61,33 @@ function emptyDashboard(authenticated: boolean, error?: string): Dashboard {
 
 export async function GET(request: NextRequest) {
   const authenticated = authorized(request);
+  const view = request.nextUrl.searchParams.get("view");
+  const privateView = view === "performance" || view === "records" || view === "open" || view === "closes";
+  if (!authenticated && privateView) return json({ error: "Sign in to view account history." }, 401);
   if (!authenticated) return json(emptyDashboard(false));
   try {
     const [config, credentials] = await Promise.all([bot(), accounts()]);
     const account = credentials.find(({ environment }) => environment === config.environment);
-    const history = await dashboardHistory(config.environment, account?.accountId ?? "", config.generation);
+    const { environment } = config;
+    const accountId = account?.accountId ?? "";
+    const scope = accountScope(environment, accountId);
+    if (privateView) {
+      if (!account || request.nextUrl.searchParams.get("scope") !== scope) return json({ error: "Refresh account." }, 409);
+      if (view === "closes") return json({ scope, closed: await tradingDatabase().client.closedPnl.findMany({
+        where: { environment, accountId }, take: 5000, orderBy: { closedAt: "desc" },
+        select: { orderId: true, symbol: true, quantity: true, pnl: true, closedAt: true, details: true },
+      }) });
+      if (view !== "performance") return json(await accountRecords(account, view === "open"));
+      const hours = Number(request.nextUrl.searchParams.get("hours"));
+      if (![0, 1, 6, 24, 168, 720].includes(hours)) return json({ error: "Unknown window." }, 400);
+      return json(await performanceHistory(tradingDatabase().client, environment, accountId, hours ? Date.now() - hours * 3_600_000 : 0));
+    }
+    const [history, events] = await Promise.all([
+      dashboardHistory(environment, accountId, config.generation),
+      workerEvents(tradingDatabase().client, environment, accountId).catch(() => []),
+    ]);
+    let geminiConfigured = false;
+    try { geminiConfigured = Boolean(geminiConfig()); } catch { /* Configuration only. */ }
     const settings: Settings = {
       environment: config.environment, orderType: config.orderType, leverage: config.leverage,
       riskPercent: config.riskPercent, minConfidence: config.minConfidence,
@@ -72,6 +95,7 @@ export async function GET(request: NextRequest) {
     return json({
       authenticated: true, configured: encryptionConfigured(), settings,
       error: validSettings(config) ? undefined : "Run npm run trading:migrate to enable the new trade limits.",
+      scope, events, geminiConfigured, startedAt: config.startedAt?.getTime() ?? null,
       running: config.running, workerAt: config.workerAt?.getTime() ?? null,
       connected: {
         testnet: credentials.some(({ environment }) => environment === "testnet"),
@@ -189,7 +213,7 @@ async function start(environmentConfirmation: unknown) {
   });
 }
 
-async function takeTrade(rawSymbol: unknown) {
+async function takeTrade(rawSymbol: unknown, reviewed: Record<string, unknown>) {
   if (typeof rawSymbol !== "string" || !symbols.includes(rawSymbol as Symbol)) {
     throw new RequestError("Choose a valid market to trade.");
   }
@@ -217,6 +241,10 @@ async function takeTrade(rawSymbol: unknown) {
   });
   if (!currentSignal) {
     throw new RequestError(`No recent signal found for ${symbol}.`, 404);
+  }
+  if ((reviewed.scope != null && reviewed.scope !== accountScope(config.environment, account.accountId)) ||
+      (reviewed.candleClose != null && reviewed.candleClose !== currentSignal.candleClose.toISOString())) {
+    throw new RequestError("Account or signal changed. Review the setup again.", 409);
   }
   const decision = currentSignal.decision as Decision | null;
   if (!decision || decision.action === "HOLD") {
@@ -293,7 +321,7 @@ export async function POST(request: NextRequest) {
     if (body.action === "pause") await transaction((db) => setRunning(db, false));
     else if (body.action === "settings") await configure(body);
     else if (body.action === "start") await start(body.confirmEnvironment);
-    else if (body.action === "take-trade") return json(await takeTrade(body.symbol));
+    else if (body.action === "take-trade") return json(await takeTrade(body.symbol, body));
     else return json({ error: "Unknown trading action." }, 400);
     return json({ ok: true });
   } catch (error) {

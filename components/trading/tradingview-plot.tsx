@@ -3,19 +3,22 @@
 import { useLayoutEffect, useRef } from "react";
 import {
   AreaSeries, CandlestickSeries, ColorType, createChart, createSeriesMarkers, HistogramSeries,
-  LineSeries, LineStyle, type IPriceLine, type IPrimitivePaneRenderer, type Time, type UTCTimestamp,
+  LineSeries, LineStyle, type IPriceLine, type IPrimitivePaneRenderer, type Time, type UTCTimestamp, type SeriesMarker,
 } from "lightweight-charts";
-import type { averages, structure, tradeLevels } from "../../lib/trading/chart";
+import type { Study } from "../../lib/trading/studies";
+import type { structure, tradeLevels } from "../../lib/trading/chart";
 import type { ChartInterval } from "../../lib/trading/chart-intervals";
-import type { Candle, Symbol } from "../../lib/trading/types";
-import { liquidationEstimate, localTime, money } from "./format";
+import type { Candle } from "../../lib/trading/types";
+import { liquidationEstimate, localTime, money, quote } from "./format";
 import type { ChartView } from "./chart-history";
 import type { Heatmap } from "./heatmap";
 
 type Plot = {
   data: Candle[];
   ticker?: number;
-  studies: ReturnType<typeof averages>;
+  studies: Study[];
+  decimals: number;
+  marks: { at: number; label: string; kind: "long" | "short" | "gain" | "loss" | "signal" }[];
   pivots: ReturnType<typeof structure>;
   channel: { support: number; resistance: number } | null;
   trade: ReturnType<typeof tradeLevels> | undefined;
@@ -49,15 +52,16 @@ function mountPlot(host: HTMLElement, bars: boolean, interval: ChartInterval, co
   const colors = palette(host);
   const time = (c: Candle) => (c.start / 1000) as UTCTimestamp;
   const formatTime = (t: Time) => localTime(Number(t) * 1000);
+  let model: Plot;
   const chart = createChart(host, {
     autoSize: true,
     layout: {
       background: { type: ColorType.Solid, color: colors.surface }, textColor: colors.text,
-      fontFamily: getComputedStyle(host).fontFamily, attributionLogo: true,
+      fontSize: 11, fontFamily: getComputedStyle(host).fontFamily, attributionLogo: true,
       panes: { separatorColor: colors.grid, enableResize: false },
     },
     localization: {
-      priceFormatter: money,
+      priceFormatter: (n: number) => quote(n, model?.decimals ?? 2),
       timeFormatter: (t: Time) => new Date(Number(t) * 1000).toLocaleString([], {
         month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
       }),
@@ -75,7 +79,6 @@ function mountPlot(host: HTMLElement, bars: boolean, interval: ChartInterval, co
     rightPriceScale: { borderVisible: false, entireTextOnly: true, scaleMargins: { top: 0.1, bottom: 0.1 } },
     handleScroll: { vertTouchDrag: false },
   });
-  let model: Plot;
   const scale = chart.timeScale();
   scale.subscribeVisibleLogicalRangeChange(range => {
     if (!range || !model) return;
@@ -84,16 +87,6 @@ function mountPlot(host: HTMLElement, bars: boolean, interval: ChartInterval, co
     onView({ nearStart: range.from < 10, end });
   });
 
-  // Horizontal trackpad gestures, pinch and Ctrl+wheel use the native chart controls.
-  function pan(event: WheelEvent) {
-    if (event.ctrlKey || event.metaKey || !event.deltaY || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
-    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? scale.width() : 1;
-    const delta = event.deltaY * unit / scale.options().barSpacing;
-    event.preventDefault();
-    event.stopPropagation();
-    scale.scrollToPosition(Math.min(count * 0.25, scale.scrollPosition() - delta), false);
-  }
-  host.addEventListener("wheel", pan, { capture: true, passive: false });
   const hiddenLabels = { lastValueVisible: false, priceLineVisible: false };
   const price = bars
     ? chart.addSeries(CandlestickSeries, {
@@ -115,7 +108,8 @@ function mountPlot(host: HTMLElement, bars: boolean, interval: ChartInterval, co
     // Keep distant studies from compressing the visible price action.
     autoscaleInfoProvider: () => null,
   });
-  const ema = { 9: line(colors.warning), 21: line(colors.accent), 200: line(colors.peak) };
+  const indicators = new Map<string, ReturnType<typeof line>>();
+  const events = createSeriesMarkers(price);
   const swings = line(colors.swing);
   const markers = createSeriesMarkers(swings);
   const lines: IPriceLine[] = [];
@@ -177,6 +171,10 @@ function mountPlot(host: HTMLElement, bars: boolean, interval: ChartInterval, co
 
   function update(next: Plot) {
     const initial = !model;
+    const old = model?.data;
+    const incremental = old && old[0] === next.data[0] && (old.length === next.data.length ||
+      (old.length + 1 === next.data.length && old.at(-1) === next.data.at(-2))) &&
+      old.at(-2) === next.data[old.length - 2];
     model = next;
     const { data, ticker, studies, pivots, trade, channel } = model;
     const latest = data.at(-1)!;
@@ -191,27 +189,50 @@ function mountPlot(host: HTMLElement, bars: boolean, interval: ChartInterval, co
         lineWidth: 1, lineStyle: label ? LineStyle.Dashed : LineStyle.Dotted,
       }));
     }
-    level(ticker == null ? "Close" : "Last", ticker ?? latest.close, latest.close >= latest.open ? colors.up : colors.down);
+    level("", ticker ?? latest.close, (ticker ?? latest.close) >= latest.open ? colors.up : colors.down);
     if (channel) {
-      level("High", channel.resistance, colors.level, false);
-      level("Low", channel.support, colors.level, false);
+      level("Resistance", channel.resistance, colors.warning);
+      level("Support", channel.support, colors.accent);
     }
     if (trade) {
-      level("Entry", trade.entry, colors.peak);
+      level(trade.label.startsWith("Open") ? "Avg entry" : "AI entry", trade.entry, colors.peak);
+      if ("liquidationPrice" in trade && trade.liquidationPrice) level("Liq", trade.liquidationPrice, colors.warning, false);
       level("TP", trade.takeProfit, colors.up);
       level("SL", trade.stopLoss, colors.down);
     }
-    price.setData(data.map(c => ({
-      time: time(c), open: c.open, high: c.high, low: c.low, close: c.close, value: c.close,
-    })));
-    volume.setData(data.map(c => ({
-      time: time(c), value: c.volume,
-      color: c.close >= c.open ? colors.volumeUp : colors.volumeDown,
-    })));
-    for (const period of [9, 21, 200] as const) {
-      const values = studies.find(s => s.period === period)?.values ?? [];
-      ema[period].setData(values.map((value, i) => ({ time: time(data[data.length - values.length + i]), value })));
+    const candle = (c: Candle) => ({ ...c, time: time(c), value: c.close });
+    const histogram = (c: Candle) => ({ time: time(c), value: c.volume,
+      color: c.close >= c.open ? colors.volumeUp : colors.volumeDown });
+    if (incremental) {
+      if (old !== data) { price.update(candle(latest)); volume.update(histogram(latest)); }
+    } else {
+      price.setData(data.map(candle));
+      volume.setData(data.map(histogram));
     }
+    for (const { id, values, color, pane } of studies) {
+      const previous = indicators.get(id);
+      const series = previous ?? (pane === 0 ? line(colors[color]) : chart.addSeries(LineSeries, {
+        ...hiddenLabels, color: colors[color], lineWidth: 1, title: id, lastValueVisible: true,
+      }, pane + 1));
+      if (!previous) {
+        indicators.set(id, series);
+        if (pane) chart.panes()[pane+1].setStretchFactor(1.7);
+      }
+      if (previous && incremental && values.length && Number.isFinite(values.at(-1))) {
+        if (old !== data) series.update({ time: time(latest), value: values.at(-1)! });
+      } else series.setData(values.map((value,i) => ({ time: time(data[data.length-values.length+i]), value }))
+        .filter(v => Number.isFinite(v.value)));
+    }
+    const tradeMarks: SeriesMarker<Time>[] = model.marks
+      .filter(m => m.at >= data[0].start && m.at < latest.start + interval.ms)
+      .sort((a,b)=>a.at-b.at).map(({at,kind,label}) => ({
+        time: (Math.floor(at/interval.ms)*interval.ms/1000) as UTCTimestamp,
+        position: kind === "long" ? "belowBar" : "aboveBar",
+        shape: kind === "long" ? "arrowUp" : kind === "short" ? "arrowDown" : "circle",
+        color: kind === "signal" ? colors.warning : kind === "long" || kind === "gain" ? colors.up : colors.down,
+        size: 1, text: label,
+      }));
+    events.setMarkers(tradeMarks);
     swings.setData(pivots.map(p => ({ time: time(data[p.index]), value: p.price })));
     markers.setMarkers(pivots.map(p => ({
       time: time(data[p.index]), position: p.high ? "aboveBar" : "belowBar",
@@ -220,7 +241,7 @@ function mountPlot(host: HTMLElement, bars: boolean, interval: ChartInterval, co
     if (initial) {
       // Reserve room for the axis titles inside the plot, even on a phone.
       const labelWidth = host.getBoundingClientRect().width < 480 ? 0.24 : 0.08;
-      const visible = Math.min(data.length, count);
+      const visible = Math.min(data.length, count, Math.max(36, Math.floor(host.clientWidth / 9)));
       const space = Math.max(1, visible * Math.max(labelWidth, trade ? 0.16 : 0));
       scale.setVisibleLogicalRange({ from: data.length - visible, to: data.length - 1 + space });
     }
@@ -241,7 +262,6 @@ function mountPlot(host: HTMLElement, bars: boolean, interval: ChartInterval, co
       onCursor(candle?.start ?? null);
     },
     remove() {
-      host.removeEventListener("wheel", pan, true);
       chart.remove();
       onView({ nearStart: false, end: null });
     },
@@ -249,7 +269,7 @@ function mountPlot(host: HTMLElement, bars: boolean, interval: ChartInterval, co
 }
 
 export function TradingViewPlot({ plot, bars, interval, symbol, index, count, onCursor, onView }: {
-  plot: Plot; bars: boolean; interval: ChartInterval; symbol: Symbol; index: number; count: number; onCursor: Cursor; onView: (view: ChartView) => void;
+  plot: Plot; bars: boolean; interval: ChartInterval; symbol: string; index: number; count: number; onCursor: Cursor; onView: (view: ChartView) => void;
 }) {
   const host = useRef<HTMLElement>(null);
   const instance = useRef<ReturnType<typeof mountPlot> | null>(null);

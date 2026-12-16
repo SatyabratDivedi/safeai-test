@@ -11,6 +11,7 @@ export const warmup = 400; // 100 completed four-hour candles
 export type TradeSide = "Long" | "Short";
 export type TradeOutcome = "tp" | "sl" | "close";
 export type BacktestTrade = {
+  quantity: number;
   symbol: Symbol;
   side: TradeSide;
   leverage: number;
@@ -112,6 +113,7 @@ export function replay(history: Record<Symbol, Candle[]>) {
       cash += realized;
       dayTrades.push({
         symbol: market.symbol,
+        quantity: Math.abs(p.quantity),
         side: p.quantity > 0 ? "Long" : "Short",
         leverage: p.leverage,
         entry: p.entry,

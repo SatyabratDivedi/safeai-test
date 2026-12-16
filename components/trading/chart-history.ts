@@ -1,24 +1,24 @@
 import { useEffect, useState } from "react";
 import { mergeCandles } from "../../lib/trading/chart";
 import type { ChartInterval } from "../../lib/trading/chart-intervals";
-import type { Candle, Environment, Symbol } from "../../lib/trading/types";
+import type { Candle, Environment } from "../../lib/trading/types";
 
-export const visibleBars = 48;
+export const visibleBars = 118;
 export type ChartView = { nearStart: boolean; end: number | null };
 
 // The parent is keyed by feed, symbol and interval. Keep candles that roll off the live
 // snapshot so a refresh doesn't move the dates under a historical viewport.
-export function useChartHistory(symbol: Symbol, environment: Environment, live: Candle[], interval: ChartInterval) {
+export function useChartHistory(symbol: string, environment: Environment, live: Candle[], interval: ChartInterval) {
   const [data, setData] = useState(live);
   const [view, setView] = useState<ChartView>({ nearStart: false, end: null });
   const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
   const [retry, setRetry] = useState(0);
   useEffect(() => {
-    setData(previous => mergeCandles(previous, live, interval.ms));
+    setData(previous => mergeCandles(previous, live, interval.ms).slice(-6500));
   }, [live, interval]);
 
   const first = data[0]?.start;
-  const needsHistory = data.length < visibleBars || view.nearStart;
+  const needsHistory = data.length >= 2 && data.length < 6000 && view.nearStart;
   useEffect(() => {
     if (!needsHistory || !first) {
       setStatus("idle");

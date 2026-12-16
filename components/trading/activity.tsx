@@ -1,119 +1,319 @@
 "use client";
 
 import { useState } from "react";
-import { Heading } from "@astryxdesign/core/Heading";
 import { HStack } from "@astryxdesign/core/HStack";
-import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
-import { ListFilter, ScanLine } from "lucide-react";
-import type { ClosedPnl, Evaluation, Signal } from "../../lib/trading/types";
-import { localDateTime, money, signed } from "./format";
+import { Activity as Pulse, ChevronRight, Radar, Sparkles } from "lucide-react";
+import type { ActivityEvent } from "../../lib/trading/events";
+import { marketOverview } from "../../lib/trading/overview";
+import { symbols, strategyIntervalMs, type Dashboard, type Symbol, type WorkerEvent } from "../../lib/trading/types";
+import type { MarketStream } from "../../lib/trading/market-stream";
+import type { useMarketOverview } from "./market-overview";
+import { localDateTime, localTime, signed, money, quote, tone } from "./format";
 import { TradeSetupCard } from "./trade-setup-card";
+import { Modal } from "./controls";
+import { Coin, Sparkline } from "./coin";
+import { useFeed } from "./feeds";
 
-const tabs = { current: "Current signals", fills: "Filled entries", pnl: "Closed PnL" } as const;
-type Tab = keyof typeof tabs;
+type Overview = ReturnType<typeof useMarketOverview>;
+type Common = {
+  data: Dashboard | null;
+  symbol: string;
+  select: (s: string) => void;
+  overview: Overview;
+  live: boolean;
+  now: number;
+};
 
-export function Activity({ currentSignals, decisions, pnl, running }: {
-  currentSignals: Signal[]; decisions: Evaluation[]; pnl: ClosedPnl[]; running: boolean;
-}) {
-  const [tab, setTab] = useState<Tab>("current");
-  const [signal, setSignal] = useState("all");
-  const [expandedKey, setExpandedKey] = useState<string | null>(null);
-  const filledEntries = signal === "all" ? decisions : decisions.filter((row) => row.decision?.action === signal);
-  const visible = tab === "current" ? currentSignals : filledEntries;
-  const emptyMessage = {
-    current: running ? "Waiting for the next five-minute candle close." : "Start the bot to see current signals.",
-    fills: signal === "all" ? "Entries appear here after Bybit confirms a fill." : "No filled entries match this signal.",
-    pnl: "Closed PnL appears here when Bybit reports a closed position.",
-  }[tab];
-
+export function Activity({
+  data,
+  symbol,
+  events,
+  live,
+  overview,
+  select,
+  signIn,
+}: Common & { events: ActivityEvent[]; signIn: () => void }) {
+  const [filter, change] = useState("All");
+  const [all, showAll] = useState(false);
+  const [detail, inspect] = useState<ActivityEvent>();
+  const visible = events.filter(
+    (e) => (all || !e.symbol || symbol === e.symbol) && (filter === "All" || e.group === filter),
+  );
   return (
-    <VStack as="section" id="activity" gap={3} aria-labelledby="activity-heading">
-      <HStack align="center" justify="between" wrap="wrap" gap={3}>
-        <Heading level={2} id="activity-heading" className="trade-section-title">Activity</Heading>
-        <HStack className="trade-tabs" gap={1} wrap="wrap">
-          {(Object.keys(tabs) as Tab[]).map((key) => (
-            <button key={key} type="button" aria-pressed={tab === key} onClick={() => setTab(key)}>{tabs[key]}</button>
-          ))}
-        </HStack>
+    <section className="panel activity" id="activity">
+      <HStack className="panel-heading" align="center" gap={2}>
+        <h2>
+          <Sparkles size={16} />
+          TradePilot AI
+        </h2>
+        <small className="subtle">Bot log</small>
+        <small className={"push " + (live && data?.running ? "trade-positive" : "subtle")}>
+          <i className="led" />
+          {!data?.authenticated ? "Signed out" : !live ? "Worker offline" : data.running ? "Running" : "Paused"}
+        </small>
       </HStack>
-      <section className="trade-table-panel" aria-label={tabs[tab]}>
-        {tab === "fills" && <HStack className="trade-table-toolbar" gap={3} justify="between" align="center" wrap="wrap">
-          <Text color="secondary" type="supporting">{filledEntries.length} filled {filledEntries.length === 1 ? "entry" : "entries"}</Text>
-          <label className="trade-filter">
-            <ListFilter size={15} aria-hidden />
-            <select aria-label="Filter by signal" value={signal} onChange={(event) => setSignal(event.target.value)}>
-              <option value="all">All signals</option><option value="LONG">Long</option>
-              <option value="SHORT">Short</option>
-            </select>
-          </label>
-        </HStack>}
-        <section className="trade-table-scroll" aria-label={`${tabs[tab]} table`} tabIndex={0}>
-          {tab !== "pnl" ? (
-            <table className="trade-table">
-              <thead><tr>{["Candle close", "Market", "Signal", "Confidence", "Entry", "Take profit", "Stop loss", "Reasoning / status"]
-                .map((label) => <th key={label} scope="col">{label}</th>)}</tr></thead>
-              <tbody>{visible.flatMap((row) => {
-                const d = row.decision;
-                const key = row.candleClose + row.symbol;
-                const isExpanded = expandedKey === key;
-                const rows = [
-                  <tr key={key}>
-                    <td><time dateTime={row.candleClose}>{localDateTime(row.candleClose)}</time></td>
-                    <th scope="row">{row.symbol}</th>
-                    <td><Text className={`trade-pill ${d?.action === "LONG" ? "trade-positive" : d?.action === "SHORT" ? "trade-negative" : ""}`}>
-                      {d?.action ?? (row.status === "Processing" ? "Processing…" : "—")}</Text></td>
-                    <td>{d ? `${d.confidence}%` : "—"}</td>
-                    <td>{money(d?.entry_price)}</td><td>{money(d?.take_profit)}</td><td>{money(d?.stop_loss)}</td>
-                    <td className="trade-reason">
-                      {d?.reasoning && <p>{d.reasoning}</p>}
-                      {row.status !== "Processing" &&
-                        <small>{row.status}{row.detail && row.status !== "Hold" ? ` · ${row.detail}` : ""}</small>}
-                      {d && d.action !== "HOLD" && (
-                        <button
-                          type="button"
-                          className="trade-view-setup-btn"
-                          aria-expanded={isExpanded}
-                          onClick={() => setExpandedKey(isExpanded ? null : key)}
-                        >
-                          {isExpanded ? "Hide setup card" : "View setup card"}
-                        </button>
-                      )}
-                    </td>
-                  </tr>,
-                ];
-                if (isExpanded && d) {
-                  rows.push(
-                    <tr key={`${key}-setup`}>
-                      <td colSpan={8} style={{ padding: "var(--spacing-3)", background: "var(--color-background-body)" }}>
-                        <TradeSetupCard decision={d} symbol={row.symbol} />
-                      </td>
-                    </tr>
-                  );
-                }
-                return rows;
-              })}</tbody>
-            </table>
-          ) : (
-            <table className="trade-table trade-pnl-table">
-              <thead><tr>{["Closed at", "Market", "Quantity", "Realized PnL (USDT)", "Bybit order ID"]
-                .map((label) => <th key={label} scope="col">{label}</th>)}</tr></thead>
-              <tbody>{pnl.map((row) => <tr key={row.symbol + row.orderId}>
-                <td><time dateTime={row.closedAt}>{localDateTime(row.closedAt)}</time></td>
-                <th scope="row">{row.symbol}</th><td>{row.quantity}</td>
-                <td className={row.pnl >= 0 ? "trade-positive" : "trade-negative"}>{signed(row.pnl)}</td>
-                <td>{row.orderId}</td>
-              </tr>)}</tbody>
-            </table>
-          )}
-        </section>
-        {(tab === "pnl" ? !pnl.length : !visible.length) && (
-          <VStack className="trade-table-empty" gap={2} align="center">
-            <ScanLine size={21} aria-hidden />
-            <Text color="secondary">{emptyMessage}</Text>
+      {data?.authenticated ? (
+        <>
+          <HStack gap={1} className="segments log-filter">
+            {["All", "Signals", "Trades", "Risk", "Errors"].map((f) => (
+              <button key={f} aria-pressed={filter === f} onClick={() => change(f)}>
+                {f}
+              </button>
+            ))}
+            <button className="push" title="Toggle all markets" onClick={() => showAll(!all)}>
+              {all ? "All pairs" : symbol.slice(0, -4)}
+            </button>
+          </HStack>
+          <VStack className="log-list">
+            {visible.map((e) => (
+              <button key={e.id} onClick={() => inspect(e)} data-exit={e.pnl != null} className={tone(e.pnl)}>
+                <time>{localTime(e.at)}</time>
+                <b
+                  className={
+                    e.tag === "LONG"
+                      ? "trade-positive"
+                      : /ERROR|SHORT|REJECT/.test(e.tag)
+                        ? "trade-negative"
+                        : /RISK|SIGNAL|WAIT/.test(e.tag)
+                          ? "trade-warning"
+                          : ""
+                  }
+                >
+                  {e.tag}
+                </b>
+                <small>
+                  {e.symbol.slice(0, -4)} {e.pnl == null ? e.text : signed(e.pnl, " USDT")}
+                </small>
+              </button>
+            ))}
+            {!visible.length && <p className="empty">No matching worker events</p>}
           </VStack>
-        )}
+        </>
+      ) : (
+        <VStack className="public-log" gap={2}>
+          <HStack gap={2} align="center">
+            <Pulse size={14} />
+            Public signals · 5m technical screen
+          </HStack>
+          {symbols.map((s) => {
+            const m = overview.snapshot?.markets[s];
+            return (
+              <button key={s} onClick={() => select(s)}>
+                <Coin symbol={s} />
+                <strong>{s.slice(0, -4)}</strong>
+                <small
+                  className={m?.trend === "Bullish" ? "trade-positive" : m?.trend === "Bearish" ? "trade-negative" : ""}
+                >
+                  {m?.trend ?? "—"}
+                </small>
+                {m && <Sparkline candles={m.candles.slice(-48)} up={m.close >= m.candles.at(-48)!.open} />}
+                <b>{m?.assessment ?? "—"}</b>
+                <ChevronRight size={13} />
+              </button>
+            );
+          })}
+          <button className="quiet" onClick={signIn}>
+            Sign in for Gemini decisions and bot logs <ChevronRight size={14} />
+          </button>
+        </VStack>
+      )}
+      {detail && (
+        <Modal
+          title={detail.tag + " · " + localDateTime(new Date(detail.at).toISOString())}
+          busy={false}
+          close={() => inspect(undefined)}
+        >
+          {detail.detail ? (
+            <TradeSetupCard event={detail.detail} available={data?.snapshot?.balance?.available} />
+          ) : (
+            <VStack gap={2}>
+              {detail.symbol} {detail.text}
+              <b className={tone(detail.pnl)}>{signed(detail.pnl, " USDT")}</b>
+            </VStack>
+          )}
+        </Modal>
+      )}
+    </section>
+  );
+}
+
+export function Scanner({
+  data,
+  symbol,
+  stream,
+  select,
+  overview,
+  live,
+  now,
+  countdown,
+  review,
+}: Common & {
+  stream: MarketStream;
+  countdown: string;
+  review: (e: WorkerEvent) => void;
+}) {
+  const { quotes, status } = useFeed(stream);
+  const [expanded, expand] = useState<string>();
+  return (
+    <section className="panel scanner" id="bot">
+      <HStack className="panel-heading" align="center" gap={2} wrap="wrap">
+        <h2>
+          <Radar size={16} />
+          Market scanner
+        </h2>
+        <small>
+          Strategy 1h + 4h · Trend 5m · RSI and volume {data?.authenticated ? "1h when evaluated, otherwise 5m" : "5m"}
+        </small>
+        <small className="push">Next evaluation {countdown}</small>
+      </HStack>
+      <section className="table-wrap">
+        <table className="trade-table">
+          <thead>
+            <tr>
+              {[
+                "Market",
+                "Price",
+                "24h",
+                "5m trend",
+                "Status",
+                "Gemini",
+                "Confidence",
+                "RSI",
+                "Volume",
+                "1h floor",
+                "1h ceiling",
+                "Last evaluation",
+                "Setup / eligibility",
+              ].map((h) => (
+                <th key={h}>{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {symbols.map((s) => {
+              const asset = data?.snapshot?.assets.find((a) => a.symbol === s);
+              const event = currentEvent(data, s);
+              const d = event?.decision,
+                c = event?.context;
+              const last = data?.events?.find((e) => e.symbol === s && e.status === "Decided");
+              const m =
+                data?.authenticated && data.settings.environment === "testnet"
+                  ? asset && asset.candles.length >= 200
+                    ? marketOverview(asset.candles)
+                    : undefined
+                  : overview.snapshot?.markets[s];
+              const q = quotes[s];
+              const change = q?.price24hPcnt ? +q.price24hPcnt * 100 : null;
+              const state =
+                status === "Stale" || status === "Reconnecting"
+                  ? "Data stale"
+                  : !q
+                    ? "Waiting for quote"
+                    : !data?.authenticated
+                      ? "Public only"
+                      : !live
+                        ? "Worker offline"
+                        : asset?.positions?.length
+                          ? "Position active"
+                          : !data.running
+                            ? "Paused"
+                            : !event
+                              ? "Waiting for close"
+                              : now - Date.parse(event.candleClose) > strategyIntervalMs + 120000
+                                ? "Data stale"
+                                : event.status === "Processing"
+                                  ? "Analysing"
+                                  : event.status === "Error"
+                                    ? "Analysis failed"
+                                    : event.status === "Skipped"
+                                      ? /margin|risk|loss|limit|confidence|leverage|stop|volatility/.test(
+                                          event.detail?.toLowerCase() ?? "",
+                                        )
+                                        ? "Risk blocked"
+                                        : "Entry skipped"
+                                      : event.status === "Hold"
+                                        ? "Waiting for confirmation"
+                                        : event.status === "Decided" && d?.action !== "HOLD"
+                                          ? d?.action === "LONG"
+                                            ? "Long opportunity"
+                                            : "Short opportunity"
+                                          : event.status;
+              return (
+                <tr key={s} aria-selected={s === symbol}>
+                  <th>
+                    <button onClick={() => select(s)}>
+                      <Coin symbol={s} />
+                      {s.slice(0, -4)}-PERP
+                    </button>
+                  </th>
+                  <td>{quote(q?.lastPrice)}</td>
+                  <td className={tone(change)}>{signed(change, "%")}</td>
+                  <td>{m?.trend ?? "—"}</td>
+                  <td>{state}</td>
+                  <td>{d?.action ?? "—"}</td>
+                  <td>{d ? d.confidence + "%" : "—"}</td>
+                  <td title={c ? "1h worker" : "Public 5m"}>{money(c?.rsi ?? m?.rsi14)}</td>
+                  <td>{money(c?.volumeRatio ?? m?.volumeRatio)}×</td>
+                  <td>{money(c?.low)}</td>
+                  <td>{money(c?.high)}</td>
+                  <td>
+                    {last
+                      ? localDateTime(new Date(last.at).toISOString())
+                      : event
+                        ? localDateTime(event.candleClose)
+                        : "—"}
+                  </td>
+                  <td>
+                    <button
+                      className="quiet"
+                      aria-expanded={expanded === s}
+                      onClick={() => expand(expanded === s ? undefined : s)}
+                    >
+                      {event?.detail ?? d?.reasoning ?? "View conditions"}
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
       </section>
-    </VStack>
+      <HStack gap={3} className="scanner-actions" align="center" wrap="wrap">
+        {symbols.map((s) => (
+          <button key={s} aria-expanded={expanded === s} onClick={() => expand(expanded === s ? undefined : s)}>
+            {s.slice(0, -4)} setup <ChevronRight size={12} />
+          </button>
+        ))}
+      </HStack>
+      {expanded &&
+        (() => {
+          const event = currentEvent(data, expanded as Symbol);
+          return event ? (
+            <TradeSetupCard
+              event={event}
+              available={data?.snapshot?.balance?.available}
+              trade={now - Date.parse(event.candleClose) < strategyIntervalMs ? () => review(event) : undefined}
+            />
+          ) : (
+            <p className="empty">
+              {data?.authenticated ? "No worker evaluation in this session." : "Sign in to inspect recorded decisions."}{" "}
+              See Strategy for all entry conditions.
+            </p>
+          );
+        })()}
+    </section>
+  );
+}
+
+function currentEvent(data: Dashboard | null, symbol: Symbol): WorkerEvent | undefined {
+  const row = data?.currentSignals.find((e) => e.symbol === symbol);
+  if (!row) return;
+  return (
+    data?.events?.find((e) => e.symbol === symbol && e.candleClose === row.candleClose && e.status === row.status) ?? {
+      ...row,
+      at: Date.parse(row.candleClose),
+      id: row.candleClose + symbol,
+    }
   );
 }

@@ -22,12 +22,12 @@ export type Ticker = {
   fundingRate: number; fundingIntervalHours: number; openInterest: number;
 };
 export type Position = {
-  side: "Long" | "Short"; size: number; entry: number; unrealizedPnl: number;
+  openedAt?: number; side: "Long" | "Short"; size: number; entry: number; unrealizedPnl: number;
   leverage?: number | null; markPrice?: number | null; liquidationPrice?: number | null;
   breakEvenPrice?: number | null; initialMargin?: number | null; maintenanceMargin?: number | null;
   takeProfit: number | null; stopLoss: number | null;
 };
-export type Balance = { equity: number; wallet: number; available: number | null };
+export type Balance = { realized?: number | null; unrealized?: number | null; capturedAt?: number; equity: number; wallet: number; available: number | null };
 export type Asset = { symbol: Symbol; ticker: Ticker | null; positions: Position[] | null; candles: Candle[] };
 export type DashboardSnapshot = { assets: Asset[]; balance: Balance | null; updatedAt: number; issues: string[] };
 export type Decision = {
@@ -38,10 +38,13 @@ export type Signal = {
   symbol: Symbol; candleClose: string; decision: Decision | null; status: string; detail: string | null;
 };
 export type Evaluation = Signal & {
-  orderStatus: string | null; filledQuantity: string | null;
+  orderId?: string | null; average?: string | null; confirmedAt?: number; orderStatus: string | null; filledQuantity: string | null;
 };
-export type ClosedPnl = { symbol: Symbol; orderId: string; closedAt: string; quantity: number; pnl: number };
+export type ClosedPnl = { symbol: Symbol; orderId: string; closedAt: string; quantity: number; pnl: number;
+  details?: { side: "Long" | "Short" | null; entry: number | null; exit: number | null; fees: number | null; reason: string | null } | null;
+};
 export type Dashboard = {
+  scope?: string; startedAt?: number | null; geminiConfigured?: boolean; events?: WorkerEvent[];
   authenticated: boolean; configured: boolean; error?: string;
   settings: Settings; running: boolean; connected: Record<Environment, boolean>;
   workerAt: number | null; snapshot: DashboardSnapshot | null; currentSignals: Signal[]; decisions: Evaluation[]; pnl: ClosedPnl[];
@@ -70,3 +73,34 @@ export function nextCandleClose(now: number) {
 export function nextStrategyClose(now: number) {
   return Math.floor(now / strategyIntervalMs) * strategyIntervalMs + strategyIntervalMs;
 }
+
+export type EquitySample = {
+  at: number; equity: number; wallet: number; realized: number | null; unrealized: number | null;
+};
+export type AnalysisContext = {
+  close: number; high: number; low: number; trend: string; volumeRatio: number | null;
+  ema9: number; ema21: number; rsi: number; histogram: number; atr: number; adx: number; rising: boolean;
+  openInterest: number; funding: number; bid: number; ask: number; hadPosition: boolean; minConfidence: number;
+};
+export type ExecutionPlan = {
+  qty: string; sizingEntry?: number; margin: number; risk: number; rr: number; stop: number; target: number;
+};
+export type WorkerEvent = Signal & { at: number; id: string; context?: AnalysisContext; plan?: ExecutionPlan };
+export type AccountOrder = {
+  id: string; at: number; symbol: string; side: string; type: string; status: string;
+  quantity: number; filled: number; price: number | null; average: number | null;
+  trigger: string; reduceOnly: boolean;
+};
+export type LedgerEntry = {
+  id: string; at: number; symbol: string; type: string; category: string; side: string;
+  fee: number | null; funding: number | null; change: number; orderId: string;
+  size: number | null; qty: number | null; price: number | null;
+};
+export type AccountRecords = {
+  scope: string; start: number; end: number;
+  transactions: LedgerEntry[] | null; orders: AccountOrder[] | null;
+};
+export type PerformanceHistory = {
+  scope: string; samples: EquitySample[] | null; closed: ClosedPnl[]; synced: number | null;
+  truncated: boolean;
+};

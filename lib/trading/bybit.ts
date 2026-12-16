@@ -2,7 +2,7 @@ import { chartIntervals, type ChartInterval } from "./chart-intervals.ts";
 import { createHmac } from "node:crypto";
 import { closedCandles, historySize } from "./analysis.ts";
 import { settlementMs, symbols } from "./types.ts";
-import type { Balance, ClosedPnl, Credentials, Environment, Position, Symbol, Ticker } from "./types.ts";
+import type { AccountOrder, LedgerEntry, Balance, ClosedPnl, Credentials, Environment, Position, Symbol, Ticker } from "./types.ts";
 
 const hosts = { testnet: "https://api-testnet.bybit.com", mainnet: "https://api.bybit.com" };
 const market = (symbol?: Symbol): Params => symbol ? { category: "linear", symbol } : { category: "linear" };
@@ -19,7 +19,7 @@ type Order = { symbol: Symbol; orderId: string; orderLinkId: string; orderStatus
   cumExecQty: string; avgPrice: string; reduceOnly: boolean; closeOnTrigger: boolean };
 type TickerRow = { symbol: Symbol; lastPrice: string; markPrice: string; bid1Price: string; ask1Price: string;
   price24hPcnt: string; fundingRate: string; fundingIntervalHour: string; openInterest: string };
-type WalletCoin = { coin: string; equity: string; walletBalance: string; totalPositionIM: string;
+type WalletCoin = { cumRealisedPnl?: string; unrealisedPnl?: string; coin: string; equity: string; walletBalance: string; totalPositionIM: string;
   totalOrderIM: string; locked: string; bonus: string; spotBorrow?: string; borrowAmount?: string };
 
 export const terminalOrders = new Set(["Filled", "Cancelled", "Rejected", "Deactivated", "PartiallyFilledCanceled"]);
@@ -48,6 +48,10 @@ function price(value: unknown) {
   const n = number(value);
   if (n <= 0) throw new Error("Bybit returned a nonpositive price or instrument limit.");
   return n;
+}
+
+function optionalNumber(value?: string) {
+  return value?.trim() && Number.isFinite(Number(value)) ? Number(value) : null;
 }
 
 function optionalPrice(value?: string) {
@@ -208,7 +212,7 @@ export class Bybit {
   }
 
   async balance(isolated: boolean): Promise<Balance> {
-    const { result } = await this.request<Listed<{ accountType: string; coin: WalletCoin[] }>>(
+    const { result, time } = await this.request<Listed<{ accountType: string; coin: WalletCoin[] }>>(
       "/v5/account/wallet-balance", { accountType: "UNIFIED", coin: "USDT" }, true);
     const account = result.list.find((item) => item.accountType === "UNIFIED");
     if (!account || !Array.isArray(account.coin)) throw new Error("Bybit Unified Trading wallet is unavailable.");
@@ -217,6 +221,8 @@ export class Bybit {
     const grossWallet = number(usdt.walletBalance);
     const wallet = grossWallet - number(usdt.spotBorrow ?? "0");
     return { equity: number(usdt.equity), wallet,
+      capturedAt: Number.isFinite(time) ? time : undefined,
+      realized: optionalNumber(usdt.cumRealisedPnl), unrealized: optionalNumber(usdt.unrealisedPnl),
       available: isolated ? Math.max(0, Math.min(wallet, number(usdt.equity)) -
         number(usdt.totalPositionIM) - number(usdt.totalOrderIM) - number(usdt.locked) - number(usdt.bonus) -
         number(usdt.borrowAmount ?? "0")) : null };
@@ -285,8 +291,53 @@ export class Bybit {
     return null;
   }
 
+  // Read-only dashboard endpoints. Never pass a watchlist symbol to an execution method.
+  async accountOrders(open: boolean, start: number, end: number): Promise<AccountOrder[]> {
+    type Row = Order & { createdTime: string; side: string; price: string; qty: string; orderType: string; stopOrderType: string };
+    const params: Params = open ? { openOnly: 0 } : { startTime: start, endTime: end };
+    const rows = await this.pages<Row>(open ? "/v5/order/realtime" : "/v5/order/history",
+      { category: "linear", settleCoin: "USDT", ...params });
+    return rows.filter(row => row.orderId && row.symbol.endsWith("USDT")).map(row => ({
+      id: row.orderId, symbol: row.symbol, at: number(row.createdTime), type: row.orderType, side: row.side,
+      price: optionalPrice(row.price), average: optionalPrice(row.avgPrice), status: row.orderStatus,
+      quantity: number(row.qty), filled: number(row.cumExecQty), reduceOnly: row.reduceOnly,
+      trigger: row.stopOrderType || "",
+    }));
+  }
+
+  async transactions(start: number, end: number): Promise<LedgerEntry[]> {
+    const rows = await this.pages<Record<string, string>>("/v5/account/transaction-log",
+      { accountType: "UNIFIED", currency: "USDT", startTime: start, endTime: end });
+    const entries = new Map<string, LedgerEntry>();
+    for (const row of rows) {
+      if (!row.id || row.currency !== "USDT") throw new Error("Incomplete USDT transaction history.");
+      entries.set(row.id, {
+        id: row.id, at: number(row.transactionTime), symbol: row.symbol, type: row.type,
+        category: row.category, side: row.side, orderId: row.orderId,
+        change: number(row.change), fee: optionalNumber(row.fee), funding: optionalNumber(row.funding),
+        size: optionalNumber(row.size), qty: optionalNumber(row.qty), price: optionalNumber(row.tradePrice),
+      });
+    }
+    return [...entries.values()];
+  }
+
+  private async pages<T>(path: string, params: Params) {
+    const results: T[] = [];
+    const seen = new Set<string>();
+    let cursor = "";
+    do {
+      const { result } = await this.request<Listed<T>>(path, { ...params, limit: 50, ...(cursor ? { cursor } : {}) }, true);
+      results.push(...result.list);
+      cursor = result.nextPageCursor ?? "";
+      if (cursor && (seen.has(cursor) || seen.size >= 39)) throw new Error("Incomplete account history.");
+      seen.add(cursor);
+    } while (cursor);
+    return results;
+  }
+
   async *closedPnl(symbol: Symbol, start: number, end: number): AsyncGenerator<ClosedPnl> {
-    type Row = { symbol: Symbol; orderId: string; updatedTime: string; closedSize: string; closedPnl: string };
+    type Row = { symbol: Symbol; orderId: string; updatedTime: string; closedSize: string; closedPnl: string;
+      side?: string; avgEntryPrice?: string; avgExitPrice?: string; openFee?: string; closeFee?: string; execType?: string };
     let cursor: string | undefined;
     do {
       const { result: page } = await this.request<Listed<Row>>("/v5/position/closed-pnl", {
@@ -294,7 +345,13 @@ export class Bybit {
       }, true);
       for (const row of page.list) {
         if (row.symbol === symbol && row.orderId) {
-          yield { symbol, orderId: row.orderId, closedAt: new Date(number(row.updatedTime)).toISOString(),
+          const open = optionalNumber(row.openFee), close = optionalNumber(row.closeFee);
+          yield { symbol, details: {
+            side: row.side === "Buy" ? "Short" : row.side === "Sell" ? "Long" : null,
+            entry: optionalNumber(row.avgEntryPrice), exit: optionalNumber(row.avgExitPrice),
+            fees: open == null || close == null ? null : open + close,
+            reason: row.execType && row.execType !== "Trade" ? row.execType : null,
+          }, orderId: row.orderId, closedAt: new Date(number(row.updatedTime)).toISOString(),
             quantity: price(row.closedSize), pnl: number(row.closedPnl) };
         }
       }

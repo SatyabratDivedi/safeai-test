@@ -8,7 +8,16 @@ export const chartIntervals = [
   { label: "24H", bybit: "D", ms: 1440 * 60_000 },
 ] as const;
 
-export type ChartInterval = typeof chartIntervals[number];
+// Chart-only intervals are independent of the worker and snapshot aggregation.
+export const displayIntervals = [
+  { label: "1M", bybit: "1", ms: 60_000 },
+  { label: "3M", bybit: "3", ms: 180_000 },
+  chartIntervals[0],
+  { label: "15M", bybit: "15", ms: 900_000 },
+  { label: "30M", bybit: "30", ms: 1_800_000 },
+  ...chartIntervals.slice(1),
+] as const;
+export type ChartInterval = typeof displayIntervals[number];
 
 // Snapshots contain contiguous, closed five-minute bars. Skip any truncated
 // first bucket, but retain the developing candle at the right edge.
