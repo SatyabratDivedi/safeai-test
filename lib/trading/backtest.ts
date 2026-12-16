@@ -25,6 +25,59 @@ export type BacktestTrade = {
   outcome: TradeOutcome;
 };
 export type Day = { date: string; pnl: number; balance: number; exits: number; trades: BacktestTrade[] };
+export type MonthSummary = {
+  key: string;
+  start: number;
+  entries: Day[];
+  startBalance: number;
+  endBalance: number;
+  pnl: number;
+  returnPct: number;
+  trades: number;
+  longs: number;
+  shorts: number;
+  wins: number;
+  losses: number;
+};
+export type AssetSummary = {
+  symbol: Symbol;
+  trades: number;
+  longs: number;
+  shorts: number;
+  wins: number;
+  winRatePct: number;
+  pnl: number;
+};
+export type DirectionSummary = {
+  side: TradeSide;
+  trades: number;
+  wins: number;
+  winRatePct: number;
+  pnl: number;
+};
+export type BacktestSummary = {
+  startingBalance: number;
+  endingBalance: number;
+  netPnl: number;
+  returnPct: number;
+  balances: number[];
+  drawdowns: number[];
+  peakBalance: number;
+  peakIndex: number;
+  maxDrawdownPct: number;
+  maxDrawdownCents: number;
+  maxDrawdownIndex: number;
+  totalTrades: number;
+  wins: number;
+  losses: number;
+  winRatePct: number;
+  profitFactor: number | null;
+  greenMonths: number;
+  estimatedFeesCents: number;
+  months: MonthSummary[];
+  byAsset: AssetSummary[];
+  byDirection: DirectionSummary[];
+};
 type Position = {
   entry: number;
   quantity: number;
@@ -137,4 +190,136 @@ export function replay(history: Record<Symbol, Candle[]>) {
     }
   }
   return days;
+}
+
+const takerFeeRate = 0.00055;
+
+export function summarizeBacktest(days: Day[]): BacktestSummary {
+  const startingBalance = initialCapital * 100;
+  const endingBalance = days.at(-1)?.balance ?? startingBalance;
+  const netPnl = endingBalance - startingBalance;
+  const returnPct = startingBalance > 0 ? (netPnl / startingBalance) * 100 : 0;
+
+  const balances = [startingBalance, ...days.map(day => day.balance)];
+  const drawdowns: number[] = [];
+  let runningPeak = startingBalance;
+  let peakBalance = startingBalance;
+  let peakIndex = 0;
+  let maxDrawdownPct = 0;
+  let maxDrawdownCents = 0;
+  let maxDrawdownIndex = -1;
+
+  for (let i = 0; i < balances.length; i++) {
+    const value = balances[i];
+    if (value > runningPeak) runningPeak = value;
+    if (value > peakBalance) {
+      peakBalance = value;
+      peakIndex = i;
+    }
+    const ddCents = runningPeak - value;
+    const ddPct = runningPeak > 0 ? (ddCents / runningPeak) * 100 : 0;
+    drawdowns.push(-ddPct);
+    if (ddPct > maxDrawdownPct) {
+      maxDrawdownPct = ddPct;
+      maxDrawdownCents = ddCents;
+      maxDrawdownIndex = i - 1;
+    }
+  }
+
+  const trades = days.flatMap(day => day.trades ?? []);
+  const wins = trades.filter(trade => trade.pnl > 0).length;
+  const losses = trades.filter(trade => trade.pnl < 0).length;
+  const winRatePct = trades.length ? (wins / trades.length) * 100 : 0;
+  const grossProfit = trades.filter(trade => trade.pnl > 0).reduce((sum, trade) => sum + trade.pnl, 0);
+  const grossLoss = Math.abs(trades.filter(trade => trade.pnl < 0).reduce((sum, trade) => sum + trade.pnl, 0));
+  const profitFactor = grossLoss > 0 ? grossProfit / grossLoss : null;
+  const estimatedFeesCents = Math.round(
+    trades.reduce((sum, trade) => sum + (trade.entry * trade.quantity + trade.exit * trade.quantity) * takerFeeRate, 0) * 100,
+  );
+
+  const monthMap = new Map<string, { start: number; entries: Day[] }>();
+  for (let i = 0; i < days.length; i++) {
+    const key = days[i].date.slice(0, 7);
+    const existing = monthMap.get(key);
+    if (existing) existing.entries.push(days[i]);
+    else monthMap.set(key, { start: i, entries: [days[i]] });
+  }
+
+  let prevBalance = startingBalance;
+  const months: MonthSummary[] = [];
+  for (const [key, { start, entries }] of monthMap) {
+    const startBalance = prevBalance;
+    const endBalance = entries.at(-1)!.balance;
+    const pnl = entries.reduce((sum, day) => sum + day.pnl, 0);
+    const monthTrades = entries.flatMap(day => day.trades ?? []);
+    const longs = monthTrades.filter(trade => trade.side === "Long").length;
+    const shorts = monthTrades.filter(trade => trade.side === "Short").length;
+    const monthWins = monthTrades.filter(trade => trade.pnl > 0).length;
+    const monthLosses = monthTrades.filter(trade => trade.pnl < 0).length;
+    months.push({
+      key,
+      start,
+      entries,
+      startBalance,
+      endBalance,
+      pnl,
+      returnPct: startBalance > 0 ? (pnl / startBalance) * 100 : 0,
+      trades: monthTrades.length,
+      longs,
+      shorts,
+      wins: monthWins,
+      losses: monthLosses,
+    });
+    prevBalance = endBalance;
+  }
+
+  const byAsset: AssetSummary[] = symbols.map(symbol => {
+    const list = trades.filter(trade => trade.symbol === symbol);
+    const assetWins = list.filter(trade => trade.pnl > 0).length;
+    return {
+      symbol,
+      trades: list.length,
+      longs: list.filter(trade => trade.side === "Long").length,
+      shorts: list.filter(trade => trade.side === "Short").length,
+      wins: assetWins,
+      winRatePct: list.length ? (assetWins / list.length) * 100 : 0,
+      pnl: list.reduce((sum, trade) => sum + trade.pnl, 0),
+    };
+  }).sort((a, b) => b.pnl - a.pnl);
+
+  const byDirection: DirectionSummary[] = (["Short", "Long"] as const).map(side => {
+    const list = trades.filter(trade => trade.side === side);
+    const sideWins = list.filter(trade => trade.pnl > 0).length;
+    return {
+      side,
+      trades: list.length,
+      wins: sideWins,
+      winRatePct: list.length ? (sideWins / list.length) * 100 : 0,
+      pnl: list.reduce((sum, trade) => sum + trade.pnl, 0),
+    };
+  }).sort((a, b) => b.pnl - a.pnl);
+
+  return {
+    startingBalance,
+    endingBalance,
+    netPnl,
+    returnPct,
+    balances,
+    drawdowns,
+    peakBalance,
+    peakIndex,
+    maxDrawdownPct,
+    maxDrawdownCents,
+    maxDrawdownIndex,
+    totalTrades: trades.length,
+    wins,
+    losses,
+    winRatePct,
+    profitFactor,
+    greenMonths: months.filter(month => month.pnl > 0).length,
+    estimatedFeesCents,
+    months,
+    byAsset,
+    byDirection,
+  };
 }

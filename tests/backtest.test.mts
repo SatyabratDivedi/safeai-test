@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { exitPrice, exitResolution, period, replay, warmup } from "../lib/trading/backtest.ts";
+import { exitPrice, exitResolution, period, replay, summarizeBacktest, warmup, type Day } from "../lib/trading/backtest.ts";
 import { strategyIntervalMs as hour, type Candle } from "../lib/trading/types.ts";
 
 function flatBars(startDayMs: number, days: number, price = 100): Candle[] {
@@ -196,4 +196,70 @@ test("Option C rules skip weekend entries, reject high-ATR spikes, and cap SL lo
       : bar);
   const highVolDays = replay({ BTCUSDT: highVol, ETHUSDT: flatFri, SOLUSDT: flatFri });
   assert.equal(highVolDays[0].exits, 0);
+});
+
+test("summarizeBacktest computes drawdown, profit factor, monthly stats, and asset/direction splits", () => {
+  const days: Day[] = [
+    {
+      date: "2026-01-02",
+      pnl: 5000,
+      balance: 105000,
+      exits: 1,
+      trades: [{
+        symbol: "SOLUSDT", side: "Long", leverage: 10, quantity: 10, entry: 100, exit: 105,
+        takeProfit: 105, stopLoss: 97.5, openedAt: Date.UTC(2026, 0, 2, 1), closedAt: Date.UTC(2026, 0, 2, 5),
+        pnl: 5000, outcome: "tp",
+      }],
+    },
+    {
+      date: "2026-01-10",
+      pnl: -10500,
+      balance: 94500,
+      exits: 1,
+      trades: [{
+        symbol: "BTCUSDT", side: "Short", leverage: 10, quantity: 0.1, entry: 80000, exit: 81050,
+        takeProfit: 78000, stopLoss: 81050, openedAt: Date.UTC(2026, 0, 10, 2), closedAt: Date.UTC(2026, 0, 10, 6),
+        pnl: -10500, outcome: "sl",
+      }],
+    },
+    {
+      date: "2026-02-05",
+      pnl: 20000,
+      balance: 114500,
+      exits: 1,
+      trades: [{
+        symbol: "ETHUSDT", side: "Short", leverage: 10, quantity: 1, entry: 2000, exit: 1800,
+        takeProfit: 1800, stopLoss: 2100, openedAt: Date.UTC(2026, 1, 5, 3), closedAt: Date.UTC(2026, 1, 5, 9),
+        pnl: 20000, outcome: "tp",
+      }],
+    },
+  ];
+
+  const s = summarizeBacktest(days);
+  assert.equal(s.startingBalance, 100000);
+  assert.equal(s.endingBalance, 114500);
+  assert.equal(s.netPnl, 14500);
+  assert.equal(Number(s.returnPct.toFixed(2)), 14.5);
+  assert.equal(s.peakBalance, 114500);
+  assert.equal(s.peakIndex, 3);
+  assert.equal(s.maxDrawdownCents, 10500);
+  assert.equal(Number(s.maxDrawdownPct.toFixed(2)), 10);
+  assert.equal(s.maxDrawdownIndex, 1);
+  assert.equal(s.totalTrades, 3);
+  assert.equal(s.wins, 2);
+  assert.equal(s.losses, 1);
+  assert.equal(Number(s.profitFactor!.toFixed(2)), 2.38);
+  assert.equal(s.greenMonths, 1);
+  assert.equal(s.months.length, 2);
+  assert.equal(s.months[0].key, "2026-01");
+  assert.equal(s.months[0].pnl, -5500);
+  assert.equal(s.months[0].longs, 1);
+  assert.equal(s.months[0].shorts, 1);
+  assert.equal(s.months[1].key, "2026-02");
+  assert.equal(s.months[1].pnl, 20000);
+  assert.equal(s.byAsset[0].symbol, "ETHUSDT");
+  assert.equal(s.byAsset[0].pnl, 20000);
+  assert.equal(s.byDirection[0].side, "Short");
+  assert.equal(s.byDirection[0].pnl, 9500);
+  assert.ok(s.estimatedFeesCents > 0);
 });
